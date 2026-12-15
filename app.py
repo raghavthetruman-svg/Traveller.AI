@@ -5,6 +5,8 @@ from pathlib import Path
 import html
 import textwrap
 
+from streamlit_searchbox import st_searchbox
+
 # ==========================================================
 # TRAVELLER.AI
 # Main Application
@@ -45,6 +47,82 @@ def render_html(content):
     """
     st.html(textwrap.dedent(content).strip())
 
+
+
+
+# ==========================================================
+# DESTINATION AUTOCOMPLETE
+# ==========================================================
+
+def search_destination_options(search_term: str):
+    """
+    Fetch database-backed destination suggestions for the inline searchbox.
+    Search begins after three characters. The selected value is the complete
+    geographic record, not merely the visible label.
+    """
+    term = (search_term or "").strip()
+    if len(term) < 3:
+        return []
+
+    try:
+        from tools.destination_resolver import search_destination_suggestions
+
+        records = search_destination_suggestions(term, limit=15)
+    except Exception as error:
+        # Keep the app usable and make the database issue visible in the UI.
+        st.session_state["destination_autocomplete_error"] = (
+            f"{type(error).__name__}: {error}"
+        )
+        return []
+
+    st.session_state.pop("destination_autocomplete_error", None)
+    options = []
+
+    for record in records:
+        entity_type = record.get("entity_type")
+        name = record.get("name") or record.get("country_name")
+        country = record.get("country_name")
+
+        if not name:
+            continue
+
+        if entity_type == "country":
+            label = f"{name} — Country"
+        elif entity_type == "region":
+            label = f"{name} — Region"
+            if country:
+                label += f" · {country}"
+        else:
+            label = f"{name} — City"
+            if country:
+                label += f" · {country}"
+
+        # The second tuple element is returned by the component on selection.
+        options.append((label, dict(record)))
+
+    return options
+
+
+def get_destination_selection(value):
+    """Normalise the searchbox return value into (display text, record)."""
+    if isinstance(value, dict):
+        record = value
+        entity_type = record.get("entity_type")
+        name = record.get("name") or record.get("country_name") or ""
+        country = record.get("country_name")
+
+        if entity_type == "country":
+            display = name
+        elif country:
+            display = f"{name}, {country}"
+        else:
+            display = name
+        return display.strip(), record
+
+    if isinstance(value, str):
+        return value.strip(), None
+
+    return "", None
 
 
 # ==========================================================
@@ -584,44 +662,46 @@ render_html("""
 
 with st.container(border=True):
 
-    destination_query = st.text_input(
-        "Destination",
-        placeholder="Start typing a city or region, e.g. Lucerne, Goa, London...",
-        key="destination_query",
-        help="Choose a verified suggestion so Traveller.AI knows exactly which place you mean."
+    # IMPORTANT:
+    # The autocomplete must remain OUTSIDE st.form().
+    # Streamlit forms batch widget changes until submission, which prevents
+    # the searchbox from receiving live keystrokes and refreshing suggestions.
+    destination_selection = st_searchbox(
+        search_function=search_destination_options,
+        label="Destination",
+        placeholder="Type at least 3 letters — e.g. Switzerland, Lucerne, Goa...",
+        key="traveller_destination_search",
+        debounce=300,
+        clear_on_submit=False,
+        edit_after_submit="current",
+        default_use_searchterm=True,
+        rerun_on_update=True,
+        style_overrides={
+            "searchbox": {
+                "border": "1px solid #E2EAE5",
+                "borderRadius": "10px",
+                "minHeight": "45px",
+                "fontFamily": "Manrope, sans-serif",
+            },
+            "dropdown": {
+                "borderRadius": "10px",
+            },
+        },
     )
 
-    destination_suggestions = []
-    if len(destination_query.strip()) >= 2:
-        try:
-            from tools.destination_resolver import search_destination_suggestions
-            destination_suggestions = search_destination_suggestions(destination_query.strip(), limit=15)
-        except Exception as suggestion_error:
-            st.warning("Destination suggestions are temporarily unavailable. Check your database connection.")
-            with st.expander("Suggestion lookup details"):
-                st.code(str(suggestion_error))
+    destination, selected_destination_record = get_destination_selection(
+        destination_selection
+    )
 
-    def _destination_label(item):
-        kind = {"city":"Populated place", "region":"Region", "country":"Country"}.get(item.get("entity_type"), "Place")
-        country = item.get("country_name") or (item.get("name") if item.get("entity_type")=="country" else "")
-        if item.get("entity_type")=="country":
-            return f"{item.get('name')} — Country"
-        return f"{item.get('name')} — {kind} · {country or item.get('country_code') or 'Country not listed'}"
-
-    selected_destination = None
-    if destination_suggestions:
-        labels = [_destination_label(item) for item in destination_suggestions]
-        selected_label = st.selectbox(
-            "Select the exact destination",
-            options=["Choose a destination..."] + labels,
-            key="destination_suggestion_choice",
+    if st.session_state.get("destination_autocomplete_error"):
+        st.warning(
+            "Destination suggestions could not be loaded from the database. "
+            "You can still enter a destination manually, but it will need "
+            "verification during planning. Details: "
+            + st.session_state["destination_autocomplete_error"]
         )
-        if selected_label != "Choose a destination...":
-            selected_destination = destination_suggestions[labels.index(selected_label)]
-            st.caption(f"Selected: {_destination_label(selected_destination)}")
-    elif len(destination_query.strip()) >= 2:
-        st.info("No matching destinations found. Try another spelling or add more characters.")
 
+    # Keep the rest of the trip inputs in the form so they are submitted together.
     with st.form("travel_search_form"):
 
         col1, col2, col3, col4 = st.columns(
@@ -702,10 +782,9 @@ with st.container(border=True):
 
     if submitted:
 
-        if not selected_destination:
-            st.warning("Please type at least two characters and select a verified destination from the suggestions above.")
+        if not destination.strip():
+            st.warning("Please enter a destination before continuing.")
         else:
-            destination = selected_destination.get("name", "").strip()
             # Convert the existing form fields into a natural-language request.
             if travel_start_date and travel_end_date:
                 if travel_end_date < travel_start_date:
@@ -746,6 +825,7 @@ with st.container(border=True):
 
             st.session_state["travel_request"] = {
                 "destination": destination.strip(),
+                "selected_destination_record": selected_destination_record,
                 "start_date": travel_start_date,
                 "end_date": travel_end_date,
                 "duration": int(duration),
@@ -764,13 +844,67 @@ with st.container(border=True):
                     def update_progress(message):
                         status_box.write(message)
 
+                    # Pass form values as structured data. The workflow must
+                    # not depend on Sarvam re-extracting values the user entered.
+                    dietary_values = None
+                    if dietary_preference == "Vegetarian (no egg)":
+                        dietary_values = ["vegetarian", "no egg"]
+                    elif dietary_preference == "Vegetarian (eggs acceptable)":
+                        dietary_values = ["vegetarian", "eggs acceptable"]
+                    elif dietary_preference == "Vegan":
+                        dietary_values = ["vegan"]
+
+                    trip_details_override = {
+                        "duration_days": int(duration),
+                        "travel_month": (
+                            travel_start_date.strftime("%B")
+                            if travel_start_date else None
+                        ),
+                        "travel_year": (
+                            int(travel_start_date.year)
+                            if travel_start_date else None
+                        ),
+                        "start_date": (
+                            travel_start_date.isoformat()
+                            if travel_start_date else None
+                        ),
+                        "end_date": (
+                            travel_end_date.isoformat()
+                            if travel_end_date else None
+                        ),
+                        "origin_city": origin_city.strip() or None,
+                        "budget": {
+                            "amount": int(budget),
+                            "currency": "INR",
+                            "basis": "total",
+                        },
+                        "travellers": {
+                            "adults": int(travellers),
+                            "children": None,
+                            "infants": None,
+                        },
+                        "preferences": {
+                            "dietary": dietary_values,
+                            "accommodation": None,
+                            "travel_style": None,
+                            "other": [],
+                        },
+                    }
+
                     workflow_result = run_travel_workflow(
                         user_request=user_request,
                         progress_callback=update_progress,
                         expected_destination=destination.strip(),
                         origin_city=origin_city.strip() or None,
                         selected_themes=selected_themes,
-                        selected_destination=selected_destination,
+                        selected_destination=(
+                            selected_destination_record
+                            if selected_destination_record
+                            and selected_destination_record.get("entity_type")
+                            in {"city", "region", "country"}
+                            else None
+                        ),
+                        trip_details_override=trip_details_override,
                     )
 
                     if workflow_result.get("status") == "completed":

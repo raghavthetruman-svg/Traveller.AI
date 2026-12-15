@@ -299,19 +299,22 @@ GENERAL
 # 4. VALIDATE AND NORMALISE TRIP DETAILS
 # ---------------------------------------------------------
 
-def normalise_trip_details(extraction):
+def normalise_trip_details(extraction, trip_details_override=None):
     """
-    Validate extracted travel details.
+    Validate trip details.
 
-    Missing information remains None.
-    This function does not invent defaults.
+    Explicit application-supplied form values take precedence over model
+    extraction. Missing values remain None; this function never invents them.
     """
 
-    details = extraction.get("trip_details")
+    details = trip_details_override
+    if not isinstance(details, dict):
+        details = extraction.get("trip_details")
 
     if not isinstance(details, dict):
         raise ValueError(
-            "Sarvam response is missing trip_details."
+            "Trip details were not supplied by the application and Sarvam "
+            "did not return a valid trip_details object."
         )
 
     duration = details.get("duration_days")
@@ -527,15 +530,18 @@ def assess_request_completeness(trip_details):
 # 6. MAIN TRAVEL REQUEST AGENT
 # ---------------------------------------------------------
 
-def analyse_travel_request(user_request):
+def analyse_travel_request(
+    user_request,
+    trip_details_override=None,
+    selected_destination=None,
+):
     """
-    Main public function.
+    Analyse a travel request while preserving authoritative application inputs.
 
-    Accepts a complete travel request and returns:
-
-    1. Extracted destinations.
-    2. Database-verified geographical entities.
-    3. Structured travel requirements.
+    If the user selected a destination from the geographic autocomplete, use
+    that database record directly and do not ask Sarvam to identify it again.
+    For manually typed destinations, Sarvam may still extract the destination,
+    but explicitly supplied form details take precedence over model output.
     """
 
     if not isinstance(user_request, str) or not user_request.strip():
@@ -545,14 +551,51 @@ def analyse_travel_request(user_request):
 
     user_request = user_request.strip()
 
-    # Step 1: Extract destinations and trip details.
-    extraction = extract_travel_request(user_request)
+    # Step 1: Build destination extraction from the authoritative selection
+    # when available. This avoids a needless Sarvam call for a verified choice.
+    if isinstance(selected_destination, dict):
+        selected_name = str(
+            selected_destination.get("name")
+            or selected_destination.get("country_name")
+            or ""
+        ).strip()
+        selected_type = selected_destination.get("entity_type")
+
+        if not selected_name or selected_type not in {"city", "region", "country"}:
+            raise ValueError(
+                "The selected destination record is incomplete or has an "
+                "unsupported geographic type. Please select a destination again."
+            )
+
+        extraction = {
+            "destinations": [{
+                "name": selected_name,
+                "entity_type": selected_type,
+                "country_context": (
+                    selected_destination.get("country_name")
+                    if selected_type in {"city", "region"}
+                    else None
+                ),
+            }],
+            "trip_details": {},
+        }
+    else:
+        # Sarvam is needed only when the user typed a destination manually.
+        extraction = extract_travel_request(user_request)
+
+    # Explicit form values are the source of truth. Do not make the LLM
+    # re-extract dates, budget, traveller counts or preferences from prose.
+    if isinstance(trip_details_override, dict):
+        extraction["trip_details"] = trip_details_override
 
     # Step 2: Validate the destination extraction.
     candidates = validate_extraction(extraction)
 
     # Step 3: Validate trip details.
-    trip_details = normalise_trip_details(extraction)
+    trip_details = normalise_trip_details(
+        extraction,
+        trip_details_override=trip_details_override,
+    )
 
     # Step 4: Resolve countries first.
     country_candidates = [

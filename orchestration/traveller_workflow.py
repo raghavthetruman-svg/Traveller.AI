@@ -10,6 +10,7 @@ application and future evaluation harnesses.
 from __future__ import annotations
 
 import copy
+import inspect
 import time
 from typing import Callable, Optional
 
@@ -72,6 +73,38 @@ def _check_destination_integrity(request_result: dict, expected_destination: str
     if remaining_unexpected:
         return ["Destination verification stopped because the Travel Request Agent also extracted place(s) not present in your destination field: " + ", ".join(remaining_unexpected) + ". Please clarify the destination before planning."]
     return []
+
+
+def _call_with_supported_kwargs(function, *args, **kwargs):
+    """Call an agent with only the keyword arguments its signature accepts.
+
+    This keeps the production agent's structured-input interface compatible
+    with lightweight offline test doubles and older integrations. It does not
+    catch TypeError raised inside the agent itself.
+    """
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        # Some extension/builtin callables do not expose a signature. In that
+        # uncommon case, use the documented production call contract.
+        return function(*args, **kwargs)
+
+    parameters = signature.parameters
+    accepts_arbitrary_keywords = any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    if accepts_arbitrary_keywords:
+        supported_kwargs = kwargs
+    else:
+        supported_kwargs = {
+            key: value for key, value in kwargs.items()
+            if key in parameters and parameters[key].kind in {
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            }
+        }
+    return function(*args, **supported_kwargs)
 
 
 def _notify(callback: Optional[Callable[[str], None]], message: str) -> None:
@@ -210,6 +243,7 @@ def run_travel_workflow(
     origin_city: Optional[str] = None,
     selected_themes: Optional[list[str]] = None,
     selected_destination: Optional[dict] = None,
+    trip_details_override: Optional[dict] = None,
 ) -> dict:
     """
     Run the Traveller.AI pipeline for one natural-language travel request.
@@ -253,7 +287,25 @@ def run_travel_workflow(
         stage("travel_request", "Understanding your travel request and verifying destinations.")
         from agents.travel_request_agent_v1 import analyse_travel_request
 
-        request_result = analyse_travel_request(user_request)
+        request_result = _call_with_supported_kwargs(
+            analyse_travel_request,
+            user_request,
+            trip_details_override=trip_details_override,
+            selected_destination=selected_destination,
+        )
+        if not isinstance(request_result, dict):
+            raise TypeError(
+                "Travel Request Agent must return a dictionary; received "
+                f"{type(request_result).__name__}."
+            )
+
+        # Preserve authoritative values even when an older agent adapter does
+        # not yet accept trip_details_override as an argument.
+        if isinstance(trip_details_override, dict):
+            existing_details = request_result.get("trip_details")
+            merged_details = dict(existing_details) if isinstance(existing_details, dict) else {}
+            merged_details.update(copy.deepcopy(trip_details_override))
+            request_result["trip_details"] = merged_details
 
         # A user-selected GeoNames record is the authoritative destination.
         # Sarvam still extracts dates, budget, travellers and preferences, but
@@ -343,7 +395,7 @@ def run_travel_workflow(
                 "status": "needs_clarification",
                 "stage": "destination_preparation",
                 "clarifications_required": [
-                    "The destination was recognised, but the current research pipeline needs at least one of the verified research locations to have database coordinates. For a country or region, please specify a city or ensure the GeoNames administrative-region and populated-place datasets are imported. No regional centre or coordinates have been invented."
+                    "The destination was recognised, but the current research pipeline needs at least one specific city among the verified research locations, with database coordinates. For a country or region, please specify a specific, verified city or ensure the GeoNames administrative-region and populated-place datasets are imported. No regional centre or coordinates have been invented."
                 ],
                 "preparation_error": str(preparation_error),
             })
