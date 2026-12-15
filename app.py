@@ -1,0 +1,978 @@
+
+import streamlit as st
+from datetime import date
+from pathlib import Path
+import html
+import textwrap
+
+# ==========================================================
+# TRAVELLER.AI
+# Main Application
+# Author: Raghavendran GR
+# ==========================================================
+
+st.set_page_config(
+    page_title="Traveller.AI | Thoughtful Journeys",
+    page_icon="✈️",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+# ==========================================================
+# ASSET CONFIGURATION
+# ==========================================================
+
+BASE_DIR = Path(__file__).parent
+ASSET_DIR = BASE_DIR / "assets"
+
+logo_path = None
+
+for extension in [".png", ".jpg", ".jpeg", ".webp"]:
+    candidate = ASSET_DIR / f"Logo{extension}"
+
+    if candidate.exists():
+        logo_path = candidate
+        break
+
+
+# ==========================================================
+# HTML RENDERING HELPER
+# ==========================================================
+
+def render_html(content):
+    """
+    Render HTML directly using Streamlit's HTML renderer.
+    """
+    st.html(textwrap.dedent(content).strip())
+
+
+
+# ==========================================================
+# WORKFLOW RESULT RENDERING
+# ==========================================================
+
+def render_travel_workflow_result(workflow_result):
+    """Render the structured result returned by Traveller.AI orchestration."""
+
+    status = workflow_result.get("status")
+
+    if status == "needs_clarification":
+        st.warning("A little more information is needed before we can plan this journey.")
+        if workflow_result.get("stage") == "destination_integrity":
+            st.error("Destination mismatch detected. Research and itinerary generation were safely stopped.")
+        for question in workflow_result.get("clarifications_required", []):
+            st.write(f"• {question}")
+        return
+
+    if status != "completed":
+        st.error(workflow_result.get("error", "The travel workflow could not be completed."))
+        if workflow_result.get("research_failures"):
+            st.write("Destinations that could not be researched:")
+            for name in workflow_result["research_failures"]:
+                st.write(f"• {name}")
+        st.info("No itinerary has been presented as complete. You can try again later or refine the destination.")
+        with st.expander("Technical details"):
+            st.json({
+                "failed_stage": workflow_result.get("failed_stage", workflow_result.get("stage")),
+                "errors": workflow_result.get("errors", []),
+                "messages": workflow_result.get("messages", []),
+            })
+        return
+
+    request_result = workflow_result.get("travel_request_result", {}) or {}
+    research_result = workflow_result.get("research_result", {}) or {}
+    plan = workflow_result.get("plan_result", {}) or {}
+    trip_details = request_result.get("trip_details", {}) or {}
+
+    st.success("Your journey plan is ready.")
+    st.markdown("### Your journey at a glance")
+    st.write(plan.get("trip_title", "Your Traveller.AI journey"))
+    if plan.get("planning_summary"):
+        st.write(plan["planning_summary"])
+
+    col_a, col_b, col_c = st.columns(3)
+    with col_a:
+        st.metric("Destinations researched", research_result.get("destinations_researched", 0))
+    with col_b:
+        st.metric("Places discovered", research_result.get("places_discovered_total", 0))
+    with col_c:
+        budget = (trip_details.get("budget") or {})
+        amount = budget.get("amount")
+        currency = budget.get("currency", "")
+        st.metric("Trip budget", f"{currency} {amount:,.0f}" if isinstance(amount, (int, float)) else "Not specified")
+
+    itinerary = plan.get("itinerary", [])
+    st.markdown("### Your day-by-day itinerary")
+
+    if not itinerary:
+        st.warning("The planner returned no day-wise itinerary.")
+    else:
+        for day in itinerary:
+            day_number = day.get("day", "?")
+            destination_name = day.get("destination", "Destination")
+            theme = day.get("theme", "")
+            heading = f"Day {day_number} · {destination_name}"
+            if theme:
+                heading += f" — {theme}"
+            with st.expander(heading, expanded=(day_number == 1)):
+                activities = day.get("activities", []) or []
+                if not activities:
+                    st.write("This day has been left flexible or reserved for departure.")
+                for activity in activities:
+                    st.markdown(f"**{activity.get('place_name', 'Planned activity')}**")
+                    if activity.get("time_of_day"):
+                        st.caption(activity["time_of_day"])
+                    if activity.get("activity_description"):
+                        st.write(activity["activity_description"])
+                    duration = activity.get("estimated_activity_minutes")
+                    if duration:
+                        st.caption(f"Estimated activity time: {duration} minutes")
+                    route = activity.get("sequential_route", {}) or {}
+                    if route.get("status") == "calculated":
+                        st.caption(
+                            f"Route from {route.get('origin_name', 'previous stop')}: "
+                            f"{route.get('distance_km')} km · "
+                            f"{route.get('duration_minutes')} min · "
+                            f"{route.get('mode', 'route mode')}"
+                        )
+                    access_status = activity.get("planner_access_status")
+                    if access_status and access_status != "evidence_available":
+                        st.info("Visitor access or operating arrangements need confirmation before travel.")
+                    st.divider()
+
+                alternatives = day.get("optional_alternatives", []) or []
+                if alternatives:
+                    st.markdown("**Optional alternatives**")
+                    for item in alternatives:
+                        if isinstance(item, dict):
+                            st.write(f"• {item.get('place_name', item.get('name', 'Alternative'))}")
+                        else:
+                            st.write(f"• {item}")
+
+    warnings = plan.get("planning_warnings", []) or []
+    if warnings:
+        st.markdown("### Important planning notes")
+        for warning in warnings:
+            st.warning(warning)
+
+    enrichment = research_result.get("visitor_access_enrichment", {}) or {}
+    st.caption(
+        "Nearby mapped infrastructure is supporting evidence only; it does not confirm "
+        "that a place is open, publicly accessible, or operating on your travel dates."
+    )
+
+    with st.expander("See planning and research details"):
+        st.write("**Research status:**", research_result.get("research_status"))
+        st.write("**Visitor infrastructure enrichment:**", enrichment.get("status", "not reported"))
+        st.write("**Budget allocation and planner diagnostics**")
+        if plan.get("budget_allocation"):
+            st.json(plan["budget_allocation"])
+        st.write("**Route and itinerary quality**")
+        for key in ("routing_summary", "intercity_comparison", "route_validation", "itinerary_quality", "reallocation_report"):
+            if plan.get(key) is not None:
+                st.write(key.replace("_", " ").title())
+                st.json(plan[key])
+
+
+
+# ==========================================================
+# DESIGN SYSTEM
+# ==========================================================
+
+st.markdown("""
+<style>
+
+@import url(
+'https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600;700&display=swap'
+);
+
+:root {
+    --teal: #079C91;
+    --teal-dark: #087F76;
+    --teal-light: #DDF4EF;
+    --orange: #FF7417;
+    --yellow: #FFB51B;
+    --cream: #FFFFFF;
+    --soft-bg: #F8FAF8;
+    --dark: #244641;
+    --muted: #77847F;
+    --border: #E9EFEB;
+}
+
+/* GENERAL PAGE */
+
+.stApp {
+    background: var(--cream);
+    color: var(--dark);
+    font-family: 'Manrope', sans-serif;
+}
+
+header[data-testid="stHeader"] {
+    background: transparent;
+}
+
+#MainMenu,
+footer,
+[data-testid="stDeployButton"],
+[data-testid="stToolbar"] {
+    display: none !important;
+}
+
+.block-container {
+    max-width: 1320px;
+    padding-top: 1rem;
+    padding-bottom: 3rem;
+}
+
+h1, h2, h3, p, label {
+    font-family: 'Manrope', sans-serif;
+}
+
+h1, h2, h3 {
+    color: var(--dark);
+}
+
+/* NAVIGATION */
+
+.nav-label {
+    text-align: center;
+    padding-top: 15px;
+    color: #48635D;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.nav-label:hover {
+    color: var(--teal);
+}
+
+/* HERO SECTION */
+
+.hero {
+    position: relative;
+    min-height: 400px;
+    border-radius: 24px;
+    overflow: hidden;
+    margin-top: 12px;
+    margin-bottom: 35px;
+
+    background-image:
+        linear-gradient(
+            90deg,
+            rgba(13, 52, 47, 0.78),
+            rgba(13, 52, 47, 0.28),
+            rgba(13, 52, 47, 0.02)
+        ),
+        url("https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=2000&q=90");
+
+    background-position: center;
+    background-size: cover;
+
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+
+    padding: 55px;
+}
+
+.hero-eyebrow {
+    color: #E6F5EF;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    margin-bottom: 15px;
+}
+
+.hero h1 {
+    font-family: 'Playfair Display', serif;
+    font-size: 58px;
+    font-weight: 600;
+    line-height: 1.12;
+    color: white;
+    max-width: 650px;
+    margin: 0 0 17px 0;
+}
+
+.hero p {
+    color: white;
+    font-size: 17px;
+    line-height: 1.8;
+    max-width: 520px;
+}
+
+/* SECTION HEADINGS */
+
+.section-heading {
+    font-family: 'Playfair Display', serif;
+    font-size: 32px;
+    font-weight: 600;
+    color: var(--dark);
+    margin-top: 32px;
+    margin-bottom: 6px;
+}
+
+.section-subtitle {
+    font-size: 14px;
+    color: var(--muted);
+    margin-bottom: 20px;
+    line-height: 1.7;
+}
+
+.eyebrow-small {
+    color: var(--teal-dark);
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 1.7px;
+    font-weight: 800;
+    margin-bottom: 6px;
+}
+
+/* SEARCH PANEL */
+
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: #FFFFFF;
+}
+
+.stTextInput label,
+.stDateInput label,
+.stNumberInput label {
+    font-family: 'Manrope', sans-serif;
+    color: var(--dark);
+    font-weight: 700;
+    font-size: 13px;
+}
+
+.stTextInput input,
+.stDateInput input,
+.stNumberInput input {
+    background: #FFFFFF;
+    border: 1px solid #E2EAE5;
+    border-radius: 10px;
+    min-height: 45px;
+    font-family: 'Manrope', sans-serif;
+}
+
+.stTextInput input:focus,
+.stDateInput input:focus,
+.stNumberInput input:focus {
+    border-color: var(--teal);
+    box-shadow: 0 0 0 1px var(--teal);
+}
+
+/* BUTTONS */
+
+.stButton > button,
+.stFormSubmitButton > button {
+    background: var(--teal);
+    color: #FFFFFF;
+    border: none;
+    border-radius: 11px;
+    min-height: 47px;
+    font-weight: 700;
+    font-family: 'Manrope', sans-serif;
+    transition: all 0.25s ease;
+}
+
+.stButton > button:hover,
+.stFormSubmitButton > button:hover {
+    background: var(--teal-dark);
+    color: white;
+    transform: translateY(-2px);
+}
+
+/* DESTINATION CARDS */
+
+.destination-card {
+    position: relative;
+    overflow: hidden;
+    border-radius: 17px;
+    background: white;
+    border: 1px solid var(--border);
+    margin-bottom: 12px;
+    transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.destination-card:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 12px 30px rgba(25, 80, 65, 0.12);
+}
+
+.destination-image {
+    width: 100%;
+    height: 210px;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.35s ease;
+}
+
+.destination-card:hover .destination-image {
+    transform: scale(1.04);
+}
+
+.destination-info {
+    padding: 15px 16px 17px;
+}
+
+.destination-title {
+    font-family: 'Manrope', sans-serif;
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--dark);
+}
+
+.destination-caption {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 5px;
+}
+
+/* BENEFITS SECTION */
+
+.feature-card {
+    background: #F8FBF9;
+    border: 1px solid var(--border);
+    border-radius: 15px;
+    padding: 22px 15px;
+    min-height: 135px;
+    text-align: center;
+}
+
+.feature-icon {
+    font-size: 25px;
+    color: var(--teal);
+    margin-bottom: 9px;
+}
+
+.feature-title {
+    font-size: 14px;
+    font-weight: 800;
+    color: var(--dark);
+}
+
+.feature-description {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 5px;
+}
+
+/* FOOTER */
+
+.footer {
+    border-top: 1px solid var(--border);
+    margin-top: 45px;
+    padding: 28px 0 10px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.footer-brand {
+    font-family: 'Manrope', sans-serif;
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--teal);
+}
+
+/* RESPONSIVE DESIGN */
+
+@media (max-width: 768px) {
+
+    .hero {
+        min-height: 300px;
+        padding: 28px;
+    }
+
+    .hero h1 {
+        font-size: 38px;
+    }
+
+    .section-heading {
+        font-size: 27px;
+    }
+
+    .destination-image {
+        height: 160px;
+    }
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+
+# ==========================================================
+# NAVIGATION
+# ==========================================================
+
+nav1, nav2, nav3, nav4 = st.columns([4, 1, 1, 1])
+
+with nav1:
+
+    if logo_path:
+        st.image(str(logo_path), width=235)
+
+    else:
+        render_html("""
+        <div style="font-size:27px;font-weight:800;color:#079C91;">
+            Traveller.<span style="color:#FF7417">AI</span>
+        </div>
+        """)
+
+with nav2:
+    render_html("""
+    <div class="nav-label">Explore</div>
+    """)
+
+with nav3:
+    render_html("""
+    <div class="nav-label">My Trips</div>
+    """)
+
+with nav4:
+    render_html("""
+    <div class="nav-label">Sign in</div>
+    """)
+
+
+# ==========================================================
+# HERO SECTION
+# ==========================================================
+
+render_html("""
+<div class="hero">
+
+    <div class="hero-eyebrow">
+        A world of possibilities awaits
+    </div>
+
+    <h1>
+        Your next journey<br>
+        starts here.
+    </h1>
+
+    <p>
+        Discover places, compare possibilities and
+        create journeys that feel like yours.
+    </p>
+
+</div>
+""")
+
+
+# ==========================================================
+# TRAVEL SEARCH
+# ==========================================================
+
+render_html("""
+<div class="eyebrow-small">
+    LET THE JOURNEY BEGIN
+</div>
+
+<div class="section-heading">
+    Where would you like to go?
+</div>
+""")
+
+render_html("""
+<div class="section-subtitle">
+    A country, city or simply a travel idea.
+    We will help you explore the possibilities.
+</div>
+""")
+
+with st.container(border=True):
+
+    destination_query = st.text_input(
+        "Destination",
+        placeholder="Start typing a city or region, e.g. Lucerne, Goa, London...",
+        key="destination_query",
+        help="Choose a verified suggestion so Traveller.AI knows exactly which place you mean."
+    )
+
+    destination_suggestions = []
+    if len(destination_query.strip()) >= 2:
+        try:
+            from tools.destination_resolver import search_destination_suggestions
+            destination_suggestions = search_destination_suggestions(destination_query.strip(), limit=15)
+        except Exception as suggestion_error:
+            st.warning("Destination suggestions are temporarily unavailable. Check your database connection.")
+            with st.expander("Suggestion lookup details"):
+                st.code(str(suggestion_error))
+
+    def _destination_label(item):
+        kind = {"city":"Populated place", "region":"Region", "country":"Country"}.get(item.get("entity_type"), "Place")
+        country = item.get("country_name") or (item.get("name") if item.get("entity_type")=="country" else "")
+        if item.get("entity_type")=="country":
+            return f"{item.get('name')} — Country"
+        return f"{item.get('name')} — {kind} · {country or item.get('country_code') or 'Country not listed'}"
+
+    selected_destination = None
+    if destination_suggestions:
+        labels = [_destination_label(item) for item in destination_suggestions]
+        selected_label = st.selectbox(
+            "Select the exact destination",
+            options=["Choose a destination..."] + labels,
+            key="destination_suggestion_choice",
+        )
+        if selected_label != "Choose a destination...":
+            selected_destination = destination_suggestions[labels.index(selected_label)]
+            st.caption(f"Selected: {_destination_label(selected_destination)}")
+    elif len(destination_query.strip()) >= 2:
+        st.info("No matching destinations found. Try another spelling or add more characters.")
+
+    with st.form("travel_search_form"):
+
+        col1, col2, col3, col4 = st.columns(
+            [1.2, 1.2, 0.9, 1.2]
+        )
+
+        with col1:
+            travel_start_date = st.date_input(
+                "Start date (optional)", value=None, min_value=date.today(),
+                help="Leave blank if your dates are flexible. Duration-only planning is supported."
+            )
+
+        with col2:
+            travel_end_date = st.date_input(
+                "End date (optional)", value=None, min_value=date.today(),
+                help="Optional. If both dates are selected, the trip duration is calculated inclusively."
+            )
+
+        with col3:
+            duration = st.number_input(
+                "Duration (days)", min_value=1, max_value=60, value=7
+            )
+
+        with col4:
+
+            budget = st.number_input(
+                "Total budget (₹)",
+                min_value=5000,
+                value=200000,
+                step=5000
+            )
+
+        with col4:
+
+            travellers = st.number_input(
+                "Travellers",
+                min_value=1,
+                max_value=20,
+                value=2
+            )
+
+        theme_options = [
+            "Nature & Landscapes", "Adventure & Outdoors", "Culture & Heritage",
+            "Food & Culinary", "Beaches & Islands", "Wildlife & Nature",
+            "Art & Architecture", "Relaxation & Wellness", "Shopping & City Life",
+            "Family & Kids",
+        ]
+        selected_themes = st.multiselect(
+            "What kind of experiences interest you? (Select multiple)",
+            options=theme_options,
+            help="Choose more than one. Leave this blank for a balanced itinerary.",
+        )
+
+        extra_col1, extra_col2 = st.columns([1, 1])
+
+        with extra_col1:
+            origin_city = st.text_input(
+                "Starting city (optional)",
+                placeholder="e.g. Bengaluru"
+            )
+
+        with extra_col2:
+            dietary_preference = st.selectbox(
+                "Food preference",
+                [
+                    "No preference",
+                    "Vegetarian (no egg)",
+                    "Vegetarian (eggs acceptable)",
+                    "Vegan"
+                ],
+                index=0
+            )
+
+        submitted = st.form_submit_button(
+            "Plan my journey →",
+            use_container_width=True
+        )
+
+    if submitted:
+
+        if not selected_destination:
+            st.warning("Please type at least two characters and select a verified destination from the suggestions above.")
+        else:
+            destination = selected_destination.get("name", "").strip()
+            # Convert the existing form fields into a natural-language request.
+            if travel_start_date and travel_end_date:
+                if travel_end_date < travel_start_date:
+                    st.error("End date cannot be earlier than start date.")
+                    st.stop()
+                calculated_duration = (travel_end_date - travel_start_date).days + 1
+                duration = calculated_duration
+                date_text = (f"from {travel_start_date.strftime('%d %B %Y')} "
+                             f"to {travel_end_date.strftime('%d %B %Y')}")
+            elif travel_start_date:
+                date_text = f"starting on {travel_start_date.strftime('%d %B %Y')} with flexible return date"
+            else:
+                date_text = "with flexible travel dates"
+            origin_text = (
+                f"The trip starts from {origin_city.strip()}. "
+                if origin_city.strip() else ""
+            )
+            dietary_text = (
+                f"Food preference: {dietary_preference}. "
+                if dietary_preference != "No preference" else ""
+            )
+            theme_text = (
+                "Preferred travel themes: " + ", ".join(selected_themes) + ". "
+                if selected_themes else
+                "No specific travel themes selected; create a balanced itinerary. "
+            )
+            user_request = (
+                f"DESTINATION TO VISIT: {destination.strip()}. "
+                f"STARTING CITY / ORIGIN ONLY (not a destination): {origin_city.strip() if origin_city.strip() else 'Not provided'}. "
+                f"I want to visit only the destination named above for {int(duration)} days, "
+                f"{date_text}, with a total group budget of INR {int(budget)}, "
+                f"for {int(travellers)} traveller(s). "
+                f"{dietary_text}{theme_text}"
+                "IMPORTANT: Do not extract the starting city as a destination. Do not add any destination that is not in the destination field. "
+                "Please identify and verify the requested destination, research suitable places, and create a realistic day-by-day itinerary. "
+                "Do not invent destination coordinates or claim unverified prices."
+            )
+
+            st.session_state["travel_request"] = {
+                "destination": destination.strip(),
+                "start_date": travel_start_date,
+                "end_date": travel_end_date,
+                "duration": int(duration),
+                "budget": int(budget),
+                "travellers": int(travellers),
+                "origin_city": origin_city.strip() or None,
+                "dietary_preference": dietary_preference,
+                "selected_themes": selected_themes,
+                "user_request_text": user_request,
+            }
+
+            try:
+                from orchestration.traveller_workflow import run_travel_workflow
+
+                with st.status("Traveller.AI is planning your journey...", expanded=True) as status_box:
+                    def update_progress(message):
+                        status_box.write(message)
+
+                    workflow_result = run_travel_workflow(
+                        user_request=user_request,
+                        progress_callback=update_progress,
+                        expected_destination=destination.strip(),
+                        origin_city=origin_city.strip() or None,
+                        selected_themes=selected_themes,
+                        selected_destination=selected_destination,
+                    )
+
+                    if workflow_result.get("status") == "completed":
+                        status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
+                    elif workflow_result.get("status") == "needs_clarification":
+                        status_box.update(label="A little more information is needed.", state="complete", expanded=True)
+                    else:
+                        status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
+
+                st.session_state["travel_workflow_result"] = workflow_result
+                render_travel_workflow_result(workflow_result)
+
+            except Exception as error:
+                st.error(f"Could not start the Traveller.AI workflow: {type(error).__name__}: {error}")
+
+
+
+# Re-display the latest completed workflow result after Streamlit reruns.
+if st.session_state.get("travel_workflow_result") and not submitted:
+    render_travel_workflow_result(st.session_state["travel_workflow_result"])
+
+
+# ==========================================================
+# DESTINATION DISCOVERY
+# ==========================================================
+
+render_html("""
+<div class="eyebrow-small">
+    A LITTLE INSPIRATION
+</div>
+
+<div class="section-heading">
+    Find your kind of escape
+</div>
+""")
+
+render_html("""
+<div class="section-subtitle">
+    From iconic landscapes to places waiting to be discovered.
+</div>
+""")
+
+destinations = [
+
+    {
+        "title": "Mountain escapes",
+        "places": "Switzerland · Austria",
+        "image": (
+            "https://images.unsplash.com/photo-1519681393784-d120267933ba"
+            "?auto=format&fit=crop&w=1000&q=85"
+        )
+    },
+
+    {
+        "title": "Tropical retreats",
+        "places": "Bali · Thailand",
+        "image": (
+            "https://images.unsplash.com/photo-1537996194471-e657df975ab4"
+            "?auto=format&fit=crop&w=1000&q=85"
+        )
+    },
+
+    {
+        "title": "Culture & heritage",
+        "places": "Japan · Europe",
+        "image": (
+            "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e"
+            "?auto=format&fit=crop&w=1000&q=85"
+        )
+    },
+
+    {
+        "title": "Offbeat adventures",
+        "places": "Iceland · Georgia",
+        "image": (
+            "https://images.unsplash.com/photo-1500534623283-312aade485b7"
+            "?auto=format&fit=crop&w=1000&q=85"
+        )
+    }
+
+]
+
+destination_columns = st.columns(4)
+
+for col, item in zip(destination_columns, destinations):
+
+    with col:
+
+        render_html(f"""
+        <div class="destination-card">
+
+            <img
+                class="destination-image"
+                src="{item['image']}"
+                alt="{html.escape(item['title'])}"
+            >
+
+            <div class="destination-info">
+
+                <div class="destination-title">
+                    {html.escape(item['title'])}
+                </div>
+
+                <div class="destination-caption">
+                    {html.escape(item['places'])}
+                </div>
+
+            </div>
+
+        </div>
+        """)
+
+
+# ==========================================================
+# WHY TRAVELLER.AI
+# ==========================================================
+
+render_html("""
+<div class="eyebrow-small">
+    THE TRAVELLER.AI DIFFERENCE
+</div>
+
+<div class="section-heading">
+    Every journey, thoughtfully considered.
+</div>
+""")
+
+render_html("""
+<div class="section-subtitle">
+    A little more discovery. A little less planning stress.
+</div>
+""")
+
+features = [
+
+    (
+        "⌖",
+        "Discover destinations",
+        "Popular places and hidden gems"
+    ),
+
+    (
+        "✧",
+        "Personalised journeys",
+        "Built around your preferences"
+    ),
+
+    (
+        "₹",
+        "Budget made simple",
+        "Plan, compare and save"
+    ),
+
+    (
+        "♡",
+        "Travel with confidence",
+        "Useful local travel insights"
+    )
+
+]
+
+feature_columns = st.columns(4)
+
+for col, feature in zip(feature_columns, features):
+
+    with col:
+
+        render_html(f"""
+        <div class="feature-card">
+
+            <div class="feature-icon">
+                {feature[0]}
+            </div>
+
+            <div class="feature-title">
+                {feature[1]}
+            </div>
+
+            <div class="feature-description">
+                {feature[2]}
+            </div>
+
+        </div>
+        """)
+
+
+# ==========================================================
+# FOOTER
+# ==========================================================
+
+render_html("""
+<div class="footer">
+
+    <div class="footer-brand">
+        Traveller.AI
+    </div>
+
+    Thoughtful journeys. Beautifully planned.
+
+    <br><br>
+
+    Made for the love of travelling.
+
+</div>
+""")

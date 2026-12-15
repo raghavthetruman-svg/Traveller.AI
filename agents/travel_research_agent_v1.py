@@ -1,0 +1,2522 @@
+
+"""
+Traveller.AI - Travel Research Agent V2.3
+
+New in V1.5:\n- Captures HTTP status, content type and a short response preview for non-JSON Overpass replies.\n- Returns explicit partial/all-failed status so the workflow can stop safely.
+- Retries transient Overpass failures and falls back to alternative public endpoints.
+- Reports destination research failures without fabricating results.
+
+Retained from V1.3 and V1.8:
+- Retains V1.2 walking vs driving recommendations.
+- Adds evidence-based accessibility indicators from OpenStreetMap tags.
+- Identifies hiking, trail and pedestrian-path indicators.
+- Identifies motor-vehicle access tags.
+- Identifies cable-car, railway and public-transport tags on the attraction itself.
+- Identifies explicit access restrictions.
+- Distinguishes general restrictions from mode-specific restrictions.
+- Separates pedestrian access, motor-vehicle tags, hiking indicators and mountain-transport feature tags.
+- Explicitly warns that a route to a mountain coordinate does not prove vehicle access to the attraction.
+- Retains provider HTTP diagnostics and multi-destination research.
+
+Important:
+- Route times are estimates, not live traffic predictions.
+- A route does not guarantee that the attraction itself is accessible.
+- Accessibility labels are based only on tags attached to each attraction.
+- Nearby roads, trails, cable cars, railway stations and parking are not spatially analysed; this remains a known limitation.
+- Missing OSM tags mean access is unverified, not that access is unavailable.
+"""
+
+import math
+import copy
+import hashlib
+import time
+import re
+from datetime import datetime, timedelta
+from typing import Optional
+
+import httpx
+
+
+# ---------------------------------------------------------
+# API CONFIGURATION
+# ---------------------------------------------------------
+
+# Public Overpass endpoints are tried sequentially. Use these community
+# services responsibly; requests are never sent in parallel.
+OVERPASS_URLS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+]
+OVERPASS_URL = OVERPASS_URLS[0]  # Backwards-compatible primary endpoint.
+VALHALLA_URL = "https://valhalla1.openstreetmap.de/route"
+SWISS_TRANSPORT_API_URL = "https://transport.opendata.ch/v1/connections"
+
+HEADERS = {
+    "User-Agent": "TravellerAI-Capstone/1.0"
+}
+
+# V2.3 reliability settings: bounded timeout and provider-wide circuit breaker.
+# Endpoints are contacted sequentially and the starting endpoint rotates
+# between requests. A short backoff is used between transient failures.
+OVERPASS_TIMEOUT_SECONDS = 15
+OVERPASS_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+OVERPASS_ENDPOINT_BACKOFF_SECONDS = 0.25
+# When every configured endpoint fails, pause all new Overpass queries briefly.
+# This prevents each destination hub from repeating the same doomed provider calls.
+OVERPASS_PROVIDER_FAILURE_COOLDOWN_SECONDS = 30
+
+# Process-local cache: no files, database writes, or additional dependencies.
+OVERPASS_SUCCESS_CACHE_TTL_SECONDS = 15 * 60
+OVERPASS_FAILURE_CACHE_TTL_SECONDS = 45
+OVERPASS_MAX_CACHE_ENTRIES = 128
+_OVERPASS_RESPONSE_CACHE = {}
+_OVERPASS_NEXT_ENDPOINT_INDEX = 0
+_OVERPASS_PROVIDER_COOLDOWN_UNTIL = 0.0
+_OVERPASS_PROVIDER_COOLDOWN_REASON = ""
+
+# Secondary discovery provider. Wikidata is independent of Overpass and can
+# supply named, geolocated landmarks/attractions when OSM query endpoints fail.
+WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
+WIKIDATA_TIMEOUT_SECONDS = 35
+WIKIDATA_MAX_RESULTS = 100
+WIKIDATA_USER_AGENT = "TravellerAI-Capstone/2.1 (travel research prototype)"
+
+
+# ---------------------------------------------------------
+# OVERPASS RELIABILITY: ROTATION, BACKOFF AND CACHING
+# ---------------------------------------------------------
+
+def request_overpass(query: str) -> dict:
+    """Run an Overpass query with rotating endpoint order and bounded caching.
+
+    Each configured endpoint receives at most one request per query attempt.
+    The first endpoint rotates between calls, so a retry does not repeatedly
+    start with the same unavailable service. A short sequential backoff avoids
+    immediately hammering the next public endpoint after transient failures.
+
+    Successful responses are cached briefly. Failed queries are negatively
+    cached for a short cooldown. The cache is process-local only.
+    """
+    global _OVERPASS_NEXT_ENDPOINT_INDEX
+    global _OVERPASS_PROVIDER_COOLDOWN_UNTIL, _OVERPASS_PROVIDER_COOLDOWN_REASON
+
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Overpass query must be a non-empty string.")
+    if not OVERPASS_URLS:
+        raise RuntimeError("No Overpass endpoints are configured.")
+
+    now = time.monotonic()
+    query_key = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
+
+    cached = _OVERPASS_RESPONSE_CACHE.get(query_key)
+    if cached and cached["expires_at"] > now:
+        if cached["status"] == "success":
+            print("Using recently cached OpenStreetMap discovery response.")
+            return copy.deepcopy(cached["data"])
+        remaining = max(1, int(cached["expires_at"] - now))
+        raise RuntimeError(
+            "This exact Overpass query recently failed across the configured "
+            f"endpoints. Skipping duplicate requests for another {remaining}s. "
+            "This is a provider-availability cooldown, not evidence that the "
+            "destination has no attractions."
+        )
+
+    # Query-specific cache is checked first so callers receive its precise status.
+    provider_remaining = _OVERPASS_PROVIDER_COOLDOWN_UNTIL - now
+    if provider_remaining > 0:
+        raise RuntimeError(
+            "Overpass providers are in a short provider-wide cooldown after "
+            "all configured endpoints failed. Skipping this query rather than "
+            f"repeating unavailable requests for {max(1, int(provider_remaining))}s. "
+            f"Last provider failure: {_OVERPASS_PROVIDER_COOLDOWN_REASON}. "
+            "This is not evidence that the destination has no attractions."
+        )
+
+    for key in list(_OVERPASS_RESPONSE_CACHE):
+        if _OVERPASS_RESPONSE_CACHE[key]["expires_at"] <= now:
+            _OVERPASS_RESPONSE_CACHE.pop(key, None)
+
+    failures = []
+    last_retry_after = None
+    endpoint_count = len(OVERPASS_URLS)
+    start_index = _OVERPASS_NEXT_ENDPOINT_INDEX % endpoint_count
+    ordered_endpoints = [
+        OVERPASS_URLS[(start_index + offset) % endpoint_count]
+        for offset in range(endpoint_count)
+    ]
+
+    for endpoint_index, endpoint in enumerate(ordered_endpoints):
+        should_backoff = False
+        try:
+            response = httpx.post(
+                endpoint,
+                data={"data": query},
+                headers=HEADERS,
+                timeout=OVERPASS_TIMEOUT_SECONDS
+            )
+            status_code = response.status_code
+
+            if status_code in OVERPASS_RETRYABLE_STATUS_CODES:
+                retry_after = response.headers.get("Retry-After")
+                if retry_after:
+                    try:
+                        last_retry_after = max(1, min(float(retry_after), 60))
+                    except (TypeError, ValueError):
+                        pass
+                failures.append(f"{endpoint}: HTTP {status_code}")
+                print(
+                    f"Overpass endpoint returned HTTP {status_code}; "
+                    "rotating to the next endpoint."
+                )
+                should_backoff = True
+            else:
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as error:
+                    raise RuntimeError(
+                        "Overpass rejected the query with a non-retryable "
+                        f"HTTP status: {status_code}."
+                    ) from error
+
+                try:
+                    data = response.json()
+                except ValueError:
+                    content_type = response.headers.get("Content-Type", "not provided")
+                    response_preview = (
+                        response.text[:300].replace("\r", " ").replace("\n", " ")
+                    )
+                    failures.append(
+                        f"{endpoint}: HTTP {status_code}, non-JSON response, "
+                        f"Content-Type={content_type}, preview={response_preview!r}"
+                    )
+                    print(
+                        "Overpass returned a non-JSON response; "
+                        "rotating to the next endpoint."
+                    )
+                    should_backoff = True
+                else:
+                    if not isinstance(data, dict):
+                        failures.append(f"{endpoint}: unexpected JSON response structure")
+                        should_backoff = True
+                    elif data.get("remark"):
+                        failures.append(
+                            f"{endpoint}: Overpass runtime remark: {data['remark']}"
+                        )
+                        print(
+                            "Overpass returned a runtime remark; "
+                            "rotating to the next endpoint."
+                        )
+                        should_backoff = True
+                    else:
+                        if endpoint_index > 0 or start_index > 0:
+                            print("Overpass endpoint rotation/fallback succeeded:", endpoint)
+                        _OVERPASS_RESPONSE_CACHE[query_key] = {
+                            "status": "success",
+                            "data": copy.deepcopy(data),
+                            "expires_at": time.monotonic() + OVERPASS_SUCCESS_CACHE_TTL_SECONDS
+                        }
+                        while len(_OVERPASS_RESPONSE_CACHE) > OVERPASS_MAX_CACHE_ENTRIES:
+                            oldest_key = min(
+                                _OVERPASS_RESPONSE_CACHE,
+                                key=lambda key: _OVERPASS_RESPONSE_CACHE[key]["expires_at"]
+                            )
+                            _OVERPASS_RESPONSE_CACHE.pop(oldest_key, None)
+                        _OVERPASS_NEXT_ENDPOINT_INDEX = (start_index + 1) % endpoint_count
+                        return data
+
+        except (httpx.TimeoutException, httpx.TransportError) as error:
+            failures.append(f"{endpoint}: {type(error).__name__}: {error}")
+            print(
+                f"Overpass network/timeout error at {endpoint}; "
+                "rotating to the next endpoint."
+            )
+            should_backoff = True
+
+        if should_backoff and endpoint_index < endpoint_count - 1:
+            time.sleep(OVERPASS_ENDPOINT_BACKOFF_SECONDS)
+
+    _OVERPASS_NEXT_ENDPOINT_INDEX = (start_index + 1) % endpoint_count
+    failure_summary = " | ".join(failures[-endpoint_count:])
+    cooldown = (
+        min(max(last_retry_after, OVERPASS_FAILURE_CACHE_TTL_SECONDS), 60)
+        if last_retry_after is not None
+        else OVERPASS_FAILURE_CACHE_TTL_SECONDS
+    )
+    _OVERPASS_RESPONSE_CACHE[query_key] = {
+        "status": "failure",
+        "error": failure_summary,
+        "expires_at": time.monotonic() + cooldown
+    }
+    # Apply a short provider-wide circuit breaker only after every endpoint
+    # failed. Successful queries remain usable once the cooldown expires.
+    _OVERPASS_PROVIDER_COOLDOWN_UNTIL = time.monotonic() + min(
+        OVERPASS_PROVIDER_FAILURE_COOLDOWN_SECONDS, cooldown
+    )
+    _OVERPASS_PROVIDER_COOLDOWN_REASON = failure_summary
+    raise RuntimeError(
+        "All configured Overpass endpoints failed during this attempt. "
+        "No destination research result was fabricated. "
+        f"Retry cooldown: {cooldown}s. Last errors: {failure_summary}"
+    )
+
+
+# ---------------------------------------------------------
+# SECONDARY PLACE DISCOVERY: WIKIDATA
+# ---------------------------------------------------------
+
+def _wikidata_category(type_label: str) -> str:
+    label = (type_label or "").casefold()
+    if any(word in label for word in ("museum", "gallery")):
+        return "Museum / gallery"
+    if any(word in label for word in ("castle", "monument", "memorial", "archaeological", "historic site", "landmark")):
+        return "Historic landmark"
+    if any(word in label for word in ("park", "garden")):
+        return "Park / garden"
+    if any(word in label for word in ("zoo", "aquarium", "theme park")):
+        return "Family attraction"
+    if any(word in label for word in ("waterfall", "glacier", "cave", "mountain", "peak", "volcano")):
+        return "Natural attraction"
+    return "Tourist attraction"
+
+
+def _wikidata_accessibility(type_label: str) -> dict:
+    """Wikidata discovery has no feature-level access tags: never infer access."""
+    label = (type_label or "").casefold()
+    mountain = any(word in label for word in ("mountain", "peak", "glacier", "volcano", "waterfall", "cave"))
+    note = (
+        "Discovered from Wikidata. Wikidata does not provide verified visitor-access permissions here; "
+        "access, opening status, trail/road connection and transport must be checked independently."
+    )
+    return {
+        "classification": "Natural feature — visitor access unverified" if mountain else "Visitor access unverified",
+        "status": "mountain_access_unverified" if mountain else "access_unverified",
+        "visitor_access_mode": "unknown",
+        "pedestrian_access_tag": "unspecified",
+        "motor_vehicle_access_tag": "unspecified",
+        "is_mountain_or_natural_feature": mountain,
+        "hiking_or_trail_tags_present": False,
+        "mountain_transport_tags_present": False,
+        "evidence": [note],
+        "relevant_osm_tags": {},
+        "requires_on_site_verification": True,
+        "confidence_note": note,
+        "data_source": "Wikidata"
+    }
+
+
+def discover_nearby_places_wikidata(
+    latitude: float,
+    longitude: float,
+    radius_metres: int
+) -> list:
+    """Find nearby named attractions using Wikidata as an independent fallback.
+
+    The query is deliberately limited to well-known attraction/heritage/nature
+    classes. This source is less complete than OSM and must not be interpreted
+    as an exhaustive local POI inventory.
+    """
+    radius_km = max(0.1, min(float(radius_metres) / 1000.0, 50.0))
+    query = f"""\nPREFIX bd: <http://www.bigdata.com/rdf#>\nPREFIX geo: <http://www.opengis.net/ont/geosparql#>\nPREFIX wikibase: <http://wikiba.se/ontology#>\nPREFIX wd: <http://www.wikidata.org/entity/>\nPREFIX wdt: <http://www.wikidata.org/prop/direct/>\nSELECT DISTINCT ?item ?itemLabel ?location ?typeLabel ?distance WHERE {{\n  SERVICE wikibase:around {{\n    ?item wdt:P625 ?location .\n    bd:serviceParam wikibase:center "Point({longitude} {latitude})"^^geo:wktLiteral .\n    bd:serviceParam wikibase:radius "{radius_km}" .\n    bd:serviceParam wikibase:distance ?distance .\n  }}\n  VALUES ?type {{ wd:Q33506 wd:Q570116 wd:Q23413 wd:Q4989906 wd:Q22698 wd:Q207694 wd:Q1007870 wd:Q43501 wd:Q2281788 wd:Q34038 wd:Q35509 wd:Q839954 wd:Q5003624 wd:Q1329623 wd:Q1200957 wd:Q39816 wd:Q8502 }}\n  ?item wdt:P31/wdt:P279* ?type .\n  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}\n}}\nORDER BY ?distance\nLIMIT {WIKIDATA_MAX_RESULTS}\n"""
+    response = httpx.get(
+        WIKIDATA_SPARQL_URL,
+        params={"query": query, "format": "json"},
+        headers={
+            "User-Agent": WIKIDATA_USER_AGENT,
+            "Accept": "application/sparql-results+json"
+        },
+        timeout=WIKIDATA_TIMEOUT_SECONDS
+    )
+    response.raise_for_status()
+    payload = response.json()
+    bindings = payload.get("results", {}).get("bindings", [])
+    places = []
+    seen = set()
+
+    for binding in bindings:
+        name = (binding.get("itemLabel", {}).get("value") or "").strip()
+        point = binding.get("location", {}).get("value", "")
+        type_label = binding.get("typeLabel", {}).get("value", "")
+        item_uri = binding.get("item", {}).get("value", "")
+        match = re.search(r"Point\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)", point)
+        if not name or not match:
+            continue
+        try:
+            place_lon = float(match.group(1))
+            place_lat = float(match.group(2))
+        except (TypeError, ValueError):
+            continue
+        if not (-90 <= place_lat <= 90 and -180 <= place_lon <= 180):
+            continue
+        key = (name.casefold(), round(place_lat, 5), round(place_lon, 5))
+        if key in seen:
+            continue
+        seen.add(key)
+        qid = item_uri.rsplit("/", 1)[-1] if item_uri else None
+        places.append({
+            "name": name,
+            "category": _wikidata_category(type_label),
+            "accessibility": _wikidata_accessibility(type_label),
+            "latitude": place_lat,
+            "longitude": place_lon,
+            "osm_type": None,
+            "osm_id": None,
+            "tags": {},
+            "data_source": "Wikidata",
+            "wikidata_id": qid,
+            "wikidata_uri": item_uri or None,
+            "source_type_label": type_label,
+            "source_distance_km": float(binding.get("distance", {}).get("value", 0) or 0)
+        })
+
+    if not places:
+        raise RuntimeError(
+            "Wikidata fallback returned no usable nearby attraction records. "
+            "This does not establish that the destination has no attractions."
+        )
+    print("Wikidata fallback places found:", len(places))
+    return places
+
+
+# ---------------------------------------------------------
+# EXPLORATION SETTINGS
+# ---------------------------------------------------------
+
+DEFAULT_SEARCH_RADIUS_METRES = 25000
+MAX_SEARCH_RADIUS_METRES = 50000
+
+MAX_POIS_TO_ROUTE = 8
+
+SECONDS_BETWEEN_ROUTE_REQUESTS = 1.1
+
+SUPPORTED_MODES = {
+    "driving": "auto",
+    "walking": "pedestrian"
+}
+
+
+# ---------------------------------------------------------
+# TRANSPORT RECOMMENDATION SETTINGS
+# ---------------------------------------------------------
+
+WALKING_DISTANCE_PREFERRED_KM = 1.5
+WALKING_TIME_PREFERRED_MINUTES = 20
+
+WALKING_DISTANCE_PRACTICAL_KM = 3.0
+WALKING_TIME_PRACTICAL_MINUTES = 45
+
+MINIMUM_DRIVING_TIME_SAVING_MINUTES = 10
+
+
+# ---------------------------------------------------------
+# DISTANCE CALCULATION
+# ---------------------------------------------------------
+
+def calculate_straight_line_distance(
+    lat1: float,
+    lon1: float,
+    lat2: float,
+    lon2: float
+) -> float:
+
+    """Calculate straight-line distance in kilometres."""
+
+    earth_radius_km = 6371.0
+
+    lat1_rad = math.radians(lat1)
+    lat2_rad = math.radians(lat2)
+
+    delta_lat = math.radians(lat2 - lat1)
+    delta_lon = math.radians(lon2 - lon1)
+
+    a = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat1_rad)
+        * math.cos(lat2_rad)
+        * math.sin(delta_lon / 2) ** 2
+    )
+
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+    return round(earth_radius_km * c, 2)
+
+
+# ---------------------------------------------------------
+# PLACE CATEGORY
+# ---------------------------------------------------------
+
+def get_place_category(tags: dict) -> str:
+
+    category_mapping = [
+        ("tourism", "Tourist attraction"),
+        ("historic", "Historic place"),
+        ("natural", "Natural attraction"),
+        ("leisure", "Leisure and recreation")
+    ]
+
+    for key, label in category_mapping:
+
+        if tags.get(key):
+            return label
+
+    return "Point of interest"
+
+
+# ---------------------------------------------------------
+# ACCESSIBILITY CLASSIFICATION
+# ---------------------------------------------------------
+
+def classify_accessibility(tags: dict) -> dict:
+    """Classify visitor-access clues explicitly tagged on an OSM feature.
+
+    This is an evidence summary, not a claim that the attraction can be
+    reached by a particular transport mode. Nearby roads, parking, trailheads,
+    lifts and stations are not spatially linked to the attraction in this
+    version. OSM access tags describe legal permissions/restrictions and may
+    be incomplete; see the OSM access documentation.
+    """
+
+    tags = tags or {}
+    evidence = []
+
+    def value(key):
+        raw = tags.get(key)
+        return str(raw).strip().lower() if raw is not None else ""
+
+    access = value("access")
+    foot = value("foot")
+    vehicle = value("vehicle")
+    motor_vehicle = value("motor_vehicle")
+    motorcar = value("motorcar")
+    highway = value("highway")
+    natural = value("natural")
+    tourism = value("tourism")
+    railway = value("railway")
+    aerialway = value("aerialway")
+    public_transport = value("public_transport")
+
+    # Specific access tags override the general access value where supplied.
+    foot_status = foot or access or "unspecified"
+    vehicle_status = motorcar or motor_vehicle or vehicle or access or "unspecified"
+
+    allowed_values = {"yes", "designated", "permissive"}
+    limited_values = {"customers", "permit", "destination", "delivery"}
+    denied_values = {"no", "private"}
+
+    if access in denied_values:
+        if foot in allowed_values and vehicle_status in denied_values:
+            overall_status = "pedestrian_only_access_tagged"
+            classification = "Pedestrian access tagged; general access restricted"
+            evidence.append(
+                "The general access tag is restricted, while foot access is explicitly permitted."
+            )
+        else:
+            overall_status = "general_access_restricted"
+            classification = "General access restricted by OSM tag"
+            evidence.append(
+                "The general access tag is no/private; verify the feature and local rules before visiting."
+            )
+    elif vehicle_status in denied_values and foot_status in allowed_values:
+        overall_status = "motor_vehicle_restricted_pedestrian_access_tagged"
+        classification = "Motor vehicles restricted; pedestrian access tagged"
+        evidence.append(
+            "A mode-specific tag restricts vehicles while pedestrian access is explicitly permitted."
+        )
+    elif foot_status in denied_values and vehicle_status in allowed_values:
+        overall_status = "pedestrian_access_restricted_vehicle_access_tagged"
+        classification = "Pedestrian access restricted; vehicle access tagged"
+        evidence.append(
+            "Pedestrian access is restricted while vehicle access is explicitly tagged."
+        )
+    elif access in limited_values or foot in limited_values or vehicle_status in limited_values:
+        overall_status = "conditional_access"
+        classification = "Conditional or limited access tagged"
+        evidence.append(
+            "One or more access tags indicate conditional, destination-only, permit or customer access."
+        )
+    else:
+        overall_status = "access_unverified"
+        classification = "Access unverified"
+
+    if foot_status in allowed_values:
+        evidence.append("Pedestrian access is explicitly permitted/designated on this feature.")
+    elif foot_status == "unspecified":
+        evidence.append("No explicit pedestrian-access permission was found on this feature.")
+
+    if vehicle_status in allowed_values:
+        evidence.append(
+            "A vehicle-access tag is present on this feature; this does not prove public car parking or road access to the attraction entrance."
+        )
+    elif vehicle_status in denied_values:
+        evidence.append("Motor-vehicle access is tagged as restricted on this feature.")
+    else:
+        evidence.append("No explicit motor-vehicle permission was found on this feature.")
+
+    hiking_keys = ("sac_scale", "via_ferrata_scale", "trail_visibility", "hiking")
+    hiking_tags = {key: tags[key] for key in hiking_keys if tags.get(key)}
+    if tags.get("route") == "hiking":
+        hiking_tags["route"] = tags["route"]
+    if highway in {"path", "footway", "steps", "bridleway", "pedestrian"}:
+        hiking_tags["highway"] = tags["highway"]
+    if hiking_tags:
+        evidence.append("Hiking, trail or pedestrian-path tags are present on the attraction feature.")
+
+    transport_tags = {
+        key: tags[key]
+        for key in ("aerialway", "railway", "public_transport")
+        if tags.get(key)
+    }
+    if transport_tags:
+        evidence.append(
+            "This attraction feature itself has aerialway/railway/public-transport tags; this does not establish a connection to another attraction."
+        )
+
+    mountain_feature = natural in {"peak", "volcano", "glacier", "ridge", "cliff"}
+    if mountain_feature:
+        evidence.append(
+            "This is a mountain/natural feature. The OSM tags do not establish whether visitors reach it by road, trail, lift or railway."
+        )
+
+    if overall_status == "general_access_restricted":
+        visitor_access_mode = "restricted_or_permission_required"
+    elif overall_status in {
+        "pedestrian_only_access_tagged",
+        "motor_vehicle_restricted_pedestrian_access_tagged",
+    }:
+        visitor_access_mode = "pedestrian_access_tagged_vehicle_restricted"
+    elif overall_status == "pedestrian_access_restricted_vehicle_access_tagged":
+        visitor_access_mode = "vehicle_access_tagged_pedestrian_restricted"
+    elif hiking_tags:
+        visitor_access_mode = "hiking_or_trail_indicated"
+    elif transport_tags:
+        visitor_access_mode = "transport_feature_tagged_not_linked"
+    elif vehicle_status in allowed_values:
+        visitor_access_mode = "vehicle_access_tagged_not_verified"
+    elif foot_status in allowed_values:
+        visitor_access_mode = "pedestrian_access_tagged"
+    else:
+        visitor_access_mode = "unknown"
+
+    if mountain_feature and not hiking_tags and not transport_tags:
+        classification = "Mountain / natural feature — access method unverified"
+        overall_status = "mountain_access_unverified"
+
+    relevant_keys = (
+        "access", "foot", "vehicle", "motor_vehicle", "motorcar",
+        "highway", "natural", "tourism", "sac_scale",
+        "via_ferrata_scale", "trail_visibility", "hiking", "route",
+        "aerialway", "railway", "public_transport", "surface",
+        "parking", "entrance", "fee", "opening_hours"
+    )
+    relevant_tags = {key: tags[key] for key in relevant_keys if key in tags}
+
+    return {
+        "classification": classification,
+        "status": overall_status,
+        "visitor_access_mode": visitor_access_mode,
+        "pedestrian_access_tag": foot_status,
+        "motor_vehicle_access_tag": vehicle_status,
+        "is_mountain_or_natural_feature": mountain_feature,
+        "hiking_or_trail_tags_present": bool(hiking_tags),
+        "mountain_transport_tags_present": bool(transport_tags),
+        "evidence": evidence,
+        "relevant_osm_tags": relevant_tags,
+        "requires_on_site_verification": True,
+        "confidence_note": (
+            "OSM tags are clues attached to this feature, not proof of a complete visitor route. "
+            "Traveller.AI has not spatially verified a road, parking area, trailhead, cable car or station reaching it. "
+            "A driving route to the feature's map coordinate must not be interpreted as proof that the attraction is car-accessible."
+        )
+    }
+
+
+# ---------------------------------------------------------
+# OPENSTREETMAP PLACE DISCOVERY
+# ---------------------------------------------------------
+
+def discover_nearby_places_wikimedia_geosearch(
+    latitude: float,
+    longitude: float,
+    radius_metres: int
+) -> list:
+    """Last-resort discovery from geotagged English Wikipedia pages.
+
+    These are candidates only: article coordinates do not prove that a page
+    describes a visitor attraction, nor do they establish access or opening.
+    The records remain visibly unverified for downstream planning.
+    """
+    radius = max(100, min(int(radius_metres), 50000))
+    response = httpx.get(
+        "https://en.wikipedia.org/w/api.php",
+        params={
+            "action": "query",
+            "generator": "geosearch",
+            "ggscoord": f"{latitude}|{longitude}",
+            "ggsradius": radius,
+            "ggslimit": 100,
+            "prop": "coordinates|pageprops",
+            "ppprop": "wikibase_item",
+            "format": "json",
+        },
+        headers={
+            "User-Agent": "TravellerAI-Capstone/2.2 (geographic travel research)",
+            "Accept": "application/json",
+        },
+        timeout=25,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    pages = payload.get("query", {}).get("pages", {})
+    places = []
+    seen = set()
+    for page in pages.values():
+        name = str(page.get("title") or "").strip()
+        coords = page.get("coordinates") or []
+        if not name or not coords:
+            continue
+        try:
+            place_lat = float(coords[0]["lat"])
+            place_lon = float(coords[0]["lon"])
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        if not (-90 <= place_lat <= 90 and -180 <= place_lon <= 180):
+            continue
+        key = (name.casefold(), round(place_lat, 5), round(place_lon, 5))
+        if key in seen:
+            continue
+        seen.add(key)
+        qid = (page.get("pageprops") or {}).get("wikibase_item")
+        places.append({
+            "name": name,
+            "category": "Wikimedia geosearch candidate (unverified)",
+            "accessibility": _wikidata_accessibility("Wikipedia geosearch candidate"),
+            "latitude": place_lat,
+            "longitude": place_lon,
+            "osm_type": None,
+            "osm_id": None,
+            "tags": {},
+            "data_source": "Wikimedia geosearch",
+            "wikidata_id": qid,
+            "wikidata_uri": f"https://www.wikidata.org/wiki/{qid}" if qid else None,
+        })
+    if not places:
+        raise RuntimeError("Wikimedia geosearch returned no usable geotagged pages.")
+    print("Wikimedia geosearch candidates found:", len(places))
+    return places
+
+
+def discover_nearby_places(
+    latitude: float,
+    longitude: float,
+    radius_metres: int
+) -> list:
+    """Discover named places via OSM, falling back to Wikidata on provider failure.
+
+    OSM remains the primary source because it supplies rich feature tags.
+    Wikidata is a secondary, less-complete source and all its results retain
+    explicitly unverified visitor access.
+    """
+    query = f"""
+    [out:json][timeout:40];
+
+    (
+      nwr(around:{radius_metres},{latitude},{longitude})
+      ["tourism"~"^(attraction|museum|viewpoint|gallery|artwork|zoo|aquarium|theme_park)$"];
+
+      nwr(around:{radius_metres},{latitude},{longitude})
+      ["historic"~"^(castle|monument|memorial|archaeological_site)$"];
+
+      nwr(around:{radius_metres},{latitude},{longitude})
+      ["natural"~"^(waterfall|peak|glacier|cave)$"];
+
+      nwr(around:{radius_metres},{latitude},{longitude})
+      ["leisure"~"^(park|garden)$"];
+    );
+
+    out center {MAX_POIS_TO_ROUTE * 5};
+    """
+
+    print("\nSearching OpenStreetMap for nearby places...")
+    try:
+        data = request_overpass(query)
+    except (RuntimeError, httpx.HTTPError) as primary_error:
+        print(
+            "OpenStreetMap discovery unavailable; attempting independent "
+            "Wikidata fallback."
+        )
+        wikidata_error = None
+        try:
+            return discover_nearby_places_wikidata(
+                latitude, longitude, radius_metres
+            )
+        except Exception as secondary_error:
+            wikidata_error = secondary_error
+            print("Wikidata SPARQL fallback failed; trying Wikimedia geosearch.")
+        try:
+            return discover_nearby_places_wikimedia_geosearch(
+                latitude, longitude, radius_metres
+            )
+        except Exception as tertiary_error:
+            raise RuntimeError(
+                "The secondary Wikidata provider also failed; "
+                "Wikimedia geosearch discovery all failed. "
+                "No destination research result was fabricated. "
+                f"OSM error: {primary_error}. "
+                f"Wikidata error: {type(wikidata_error).__name__}: {wikidata_error}. "
+                f"Wikimedia error: {type(tertiary_error).__name__}: {tertiary_error}"
+            ) from tertiary_error
+
+    elements = data.get("elements", [])
+    places = []
+    seen_places = set()
+
+    for element in elements:
+        tags = element.get("tags", {})
+        name = tags.get("name") or tags.get("name:en")
+        if not name:
+            continue
+
+        if element.get("type") == "node":
+            place_lat = element.get("lat")
+            place_lon = element.get("lon")
+        else:
+            center = element.get("center", {})
+            place_lat = center.get("lat")
+            place_lon = center.get("lon")
+
+        if place_lat is None or place_lon is None:
+            continue
+
+        unique_key = (name.strip().lower(), round(place_lat, 5), round(place_lon, 5))
+        if unique_key in seen_places:
+            continue
+        seen_places.add(unique_key)
+
+        places.append({
+            "name": name,
+            "category": get_place_category(tags),
+            "accessibility": classify_accessibility(tags),
+            "latitude": place_lat,
+            "longitude": place_lon,
+            "osm_type": element.get("type"),
+            "osm_id": element.get("id"),
+            "tags": tags,
+            "data_source": "OpenStreetMap"
+        })
+
+    print("Named places found:", len(places))
+    if not places:
+        print(
+            "OpenStreetMap returned no usable named attractions; "
+            "checking the secondary Wikidata source."
+        )
+        wikidata_error = None
+        try:
+            return discover_nearby_places_wikidata(
+                latitude, longitude, radius_metres
+            )
+        except Exception as secondary_error:
+            wikidata_error = secondary_error
+            print("Wikidata SPARQL fallback failed; trying Wikimedia geosearch.")
+        try:
+            return discover_nearby_places_wikimedia_geosearch(
+                latitude, longitude, radius_metres
+            )
+        except Exception as tertiary_error:
+            raise RuntimeError(
+                "OpenStreetMap returned no usable named attractions, and both "
+                "Wikidata SPARQL and Wikimedia geosearch failed. "
+                f"Wikidata error: {type(wikidata_error).__name__}: {wikidata_error}. "
+                f"Wikimedia error: {type(tertiary_error).__name__}: {tertiary_error}"
+            ) from tertiary_error
+    return places
+
+
+# ---------------------------------------------------------
+# ROUTE CALCULATION - DRIVING OR WALKING
+# ---------------------------------------------------------
+
+def calculate_route(
+    origin_latitude: float,
+    origin_longitude: float,
+    destination_latitude: float,
+    destination_longitude: float,
+    costing_model: str
+) -> Optional[dict]:
+
+    """Calculate a route using Valhalla."""
+
+    if costing_model not in SUPPORTED_MODES.values():
+        raise ValueError(
+            f"Unsupported routing mode: {costing_model}"
+        )
+
+    payload = {
+        "locations": [
+            {
+                "lat": origin_latitude,
+                "lon": origin_longitude
+            },
+            {
+                "lat": destination_latitude,
+                "lon": destination_longitude
+            }
+        ],
+        "costing": costing_model,
+        "units": "kilometers",
+        "directions_type": "none"
+    }
+
+    response = httpx.post(
+        VALHALLA_URL,
+        json=payload,
+        headers=HEADERS,
+        timeout=40
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    summary = data.get("trip", {}).get("summary")
+
+    if not summary:
+        return None
+
+    return {
+        "distance_km": round(float(summary["length"]), 2),
+        "duration_minutes": round(float(summary["time"]) / 60)
+    }
+
+
+# ---------------------------------------------------------
+# TRANSPORT MODE COMPARISON
+# ---------------------------------------------------------
+
+def compare_transport_modes(
+    origin_latitude: float,
+    origin_longitude: float,
+    destination_latitude: float,
+    destination_longitude: float
+) -> dict:
+
+    """Calculate walking and driving routes independently."""
+
+    comparison = {
+        "driving": None,
+        "walking": None,
+        "suggested_mode": None,
+        "recommendation_reason": None,
+        "comparison_status": "incomplete"
+    }
+
+    for mode_name, costing_model in SUPPORTED_MODES.items():
+
+        print(f"  Checking {mode_name} route...")
+
+        try:
+
+            route = calculate_route(
+                origin_latitude,
+                origin_longitude,
+                destination_latitude,
+                destination_longitude,
+                costing_model
+            )
+
+            if route is not None:
+
+                comparison[mode_name] = route
+
+                print(
+                    f"  {mode_name.title()}: "
+                    f"{route['distance_km']} km, "
+                    f"{route['duration_minutes']} minutes"
+                )
+
+            else:
+
+                print(f"  {mode_name.title()}: No route returned.")
+
+        except Exception as error:
+
+            print(
+                f"  {mode_name.title()} route unavailable: "
+                f"{type(error).__name__}: {error}"
+            )
+
+        time.sleep(SECONDS_BETWEEN_ROUTE_REQUESTS)
+
+    available_routes = [
+        mode
+        for mode in SUPPORTED_MODES
+        if comparison[mode] is not None
+    ]
+
+    if len(available_routes) == 2:
+        comparison["comparison_status"] = "complete"
+
+    elif len(available_routes) == 1:
+        comparison["comparison_status"] = "partial"
+
+    else:
+        comparison["comparison_status"] = "unavailable"
+
+    return comparison
+
+
+# ---------------------------------------------------------
+# SMART TRANSPORT RECOMMENDATION
+# ---------------------------------------------------------
+
+def recommend_transport_mode(comparison: dict) -> dict:
+
+    """
+    Choose a practical transport mode using simple rules.
+
+    Rules:
+    1. Prefer walking for short journeys up to 1.5 km
+       and 20 minutes.
+    2. For walking journeys up to 3 km and 45 minutes,
+       prefer walking if driving saves less than 10 minutes.
+    3. Otherwise, prefer driving if available.
+    4. If only one mode is available, use that mode.
+    5. If neither is available, return no recommendation.
+
+    These are initial product rules, not universal advice.
+    """
+
+    driving = comparison.get("driving")
+    walking = comparison.get("walking")
+
+    if walking is None and driving is None:
+
+        return {
+            "mode": None,
+            "reason": "No valid route is available."
+        }
+
+    if walking is None:
+
+        return {
+            "mode": "driving",
+            "reason": "Walking route unavailable; driving route available."
+        }
+
+    if driving is None:
+
+        return {
+            "mode": "walking",
+            "reason": "Driving route unavailable; walking route available."
+        }
+
+    walking_distance = walking["distance_km"]
+    walking_time = walking["duration_minutes"]
+    driving_time = driving["duration_minutes"]
+
+    # Rule 1: Short urban journeys.
+    if (
+        walking_distance <= WALKING_DISTANCE_PREFERRED_KM
+        and walking_time <= WALKING_TIME_PREFERRED_MINUTES
+    ):
+
+        return {
+            "mode": "walking",
+            "reason": (
+                "Walking is preferred because the attraction is "
+                "within 1.5 km and 20 minutes on foot."
+            )
+        }
+
+    # Rule 2: Practical walking journeys.
+    driving_time_saved = driving_time - walking_time
+
+    if (
+        walking_distance <= WALKING_DISTANCE_PRACTICAL_KM
+        and walking_time <= WALKING_TIME_PRACTICAL_MINUTES
+        and driving_time_saved < MINIMUM_DRIVING_TIME_SAVING_MINUTES
+    ):
+
+        return {
+            "mode": "walking",
+            "reason": (
+                "Walking is practical, and driving saves "
+                "less than 10 minutes."
+            )
+        }
+
+    # Rule 3: Driving is more time-efficient.
+    return {
+        "mode": "driving",
+        "reason": (
+            "Driving is preferred because walking is outside "
+            "the short-walk criteria or driving offers a "
+            "significant time saving."
+        )
+    }
+
+
+# ---------------------------------------------------------
+# TRAVEL TIME GROUPING
+# ---------------------------------------------------------
+
+def get_travel_time_band(minutes: int) -> str:
+
+    if minutes <= 15:
+        return "Within 15 minutes"
+
+    if minutes <= 30:
+        return "15-30 minutes"
+
+    if minutes <= 45:
+        return "30-45 minutes"
+
+    if minutes <= 75:
+        return "45-75 minutes"
+
+    if minutes <= 120:
+        return "1-2 hours"
+
+    return "More than 2 hours"
+
+
+# ---------------------------------------------------------
+# MAIN TRAVEL RESEARCH AGENT
+# ---------------------------------------------------------
+
+def _place_selection_priority(place: dict) -> tuple:
+    """Rank discovered places by visitor usefulness before distance.
+
+    This corrects the previous nearest-eight-only selection, which could fill
+    the route-comparison budget with mountain peaks while missing museums,
+    historic landmarks and city attractions. The score uses only OSM tags and
+    measured straight-line distance; it does not claim current opening/access.
+    """
+    tags = place.get("tags") or {}
+    tourism = str(tags.get("tourism", "")).casefold()
+    historic = str(tags.get("historic", "")).casefold()
+    leisure = str(tags.get("leisure", "")).casefold()
+    natural = str(tags.get("natural", "")).casefold()
+    amenity = str(tags.get("amenity", "")).casefold()
+
+    category = str(place.get("category", "")).casefold()
+
+    if tourism in {"museum", "attraction", "gallery", "zoo", "aquarium", "theme_park", "artwork"} or any(
+        token in category for token in ("museum", "gallery", "zoo", "aquarium", "theme park")
+    ):
+        relevance = 0
+    elif historic in {"castle", "monument", "memorial", "archaeological_site", "ruins", "city_gate", "fort"}:
+        relevance = 1
+    elif leisure in {"park", "garden"} or amenity in {"arts_centre", "theatre"}:
+        relevance = 2
+    elif tourism == "viewpoint":
+        relevance = 3
+    elif natural in {"waterfall", "cave"}:
+        relevance = 4
+    elif natural in {"peak", "glacier", "ridge", "cliff"}:
+        relevance = 8
+    else:
+        relevance = 6
+
+    access = place.get("accessibility") or {}
+    mode = str(access.get("visitor_access_mode", "unknown")).casefold()
+    access_priority = 0 if mode in {
+        "pedestrian_access_tagged", "hiking_or_trail_indicated",
+        "pedestrian_access_tagged_vehicle_restricted"
+    } else 1
+    distance = place.get("straight_line_distance_km")
+    if not isinstance(distance, (int, float)):
+        distance = float("inf")
+    return relevance, access_priority, distance, str(place.get("name", "")).casefold()
+
+
+def research_nearby_places(
+    destination_name: str,
+    latitude: float,
+    longitude: float,
+    search_radius_metres: int = DEFAULT_SEARCH_RADIUS_METRES,
+    max_places: int = MAX_POIS_TO_ROUTE
+) -> dict:
+
+    """Discover places and recommend practical transport modes."""
+
+    if not destination_name.strip():
+        raise ValueError("Destination name cannot be empty.")
+
+    if not -90 <= latitude <= 90:
+        raise ValueError("Invalid latitude.")
+
+    if not -180 <= longitude <= 180:
+        raise ValueError("Invalid longitude.")
+
+    if not 1 <= search_radius_metres <= MAX_SEARCH_RADIUS_METRES:
+        raise ValueError(
+            f"Search radius must be between 1 and "
+            f"{MAX_SEARCH_RADIUS_METRES} metres."
+        )
+
+    if not 1 <= max_places <= 20:
+        raise ValueError("max_places must be between 1 and 20.")
+
+    print("\n" + "=" * 65)
+    print("TRAVELLER.AI - TRAVEL RESEARCH AGENT V2.1")
+    print("=" * 65)
+
+    print("Base destination:", destination_name)
+    print("Search radius:", search_radius_metres / 1000, "km")
+    print("Maximum places to compare:", max_places)
+
+    places = discover_nearby_places(
+        latitude,
+        longitude,
+        search_radius_metres
+    )
+
+    for place in places:
+
+        place["straight_line_distance_km"] = (
+            calculate_straight_line_distance(
+                latitude,
+                longitude,
+                place["latitude"],
+                place["longitude"]
+            )
+        )
+
+    # Select for visitor usefulness first, not distance alone. The previous
+    # implementation defined _place_selection_priority but never called it;
+    # consequently nearby peaks could crowd out museums and city attractions.
+    # Distance and explicit access evidence remain tie-breakers inside the rank.
+    places.sort(key=_place_selection_priority)
+    selected_places = places[:max_places]
+
+    researched_places = []
+
+    print("\nComparing walking and driving routes...")
+
+    for index, place in enumerate(selected_places, start=1):
+        place["research_selection_rank"] = index
+
+        print(
+            f"\n[{index}/{len(selected_places)}] "
+            f"{place['name']}"
+        )
+
+        comparison = compare_transport_modes(
+            latitude,
+            longitude,
+            place["latitude"],
+            place["longitude"]
+        )
+
+        recommendation = recommend_transport_mode(comparison)
+
+        place["transport_options"] = comparison
+
+        place["suggested_mode"] = recommendation["mode"]
+        place["recommendation_reason"] = recommendation["reason"]
+
+        # Group by the recommended mode's journey time.
+        suggested_mode = recommendation["mode"]
+
+        if suggested_mode:
+
+            suggested_route = comparison[suggested_mode]
+
+            place["recommended_distance_km"] = (
+                suggested_route["distance_km"]
+            )
+
+            place["recommended_time_minutes"] = (
+                suggested_route["duration_minutes"]
+            )
+
+            place["travel_time_band"] = get_travel_time_band(
+                suggested_route["duration_minutes"]
+            )
+
+        else:
+
+            place["recommended_distance_km"] = None
+            place["recommended_time_minutes"] = None
+            place["travel_time_band"] = "Route unavailable"
+
+        researched_places.append(place)
+
+    # Preserve the visitor-usefulness ranking established before routing.
+    # Route time is retained as a field and used for grouping, not as the
+    # final attraction-selection order.
+    grouped_results = {}
+
+    for place in researched_places:
+
+        band = place["travel_time_band"]
+
+        grouped_results.setdefault(band, []).append(place)
+
+    result = {
+        "agent": "Travel Research Agent",
+        "version": "2.2",
+        "destination": destination_name,
+        "origin": {
+            "latitude": latitude,
+            "longitude": longitude
+        },
+        "search_radius_km": search_radius_metres / 1000,
+        "routing_provider": "Valhalla",
+        "place_discovery_provider": (
+            ", ".join(sorted({str(place.get("data_source") or "Unknown") for place in researched_places}))
+            if researched_places else "Unknown"
+        ),
+        "live_traffic_data": False,
+        "places_discovered": len(places),
+        "places_compared": len(researched_places),
+        "accessibility_summary": {
+            status: sum(
+                1 for place in researched_places
+                if place["accessibility"]["status"] == status
+            )
+            for status in sorted({
+                place["accessibility"]["status"]
+                for place in researched_places
+            })
+        },
+        "results": researched_places,
+        "grouped_results": grouped_results,
+        "research_warnings": (
+            [
+                "A secondary Wikimedia source was used because OpenStreetMap returned no usable results. "
+                "Coverage is incomplete and records are research candidates only; visitor access, opening status and local transport remain unverified."
+            ] if researched_places and any(
+                place.get("data_source") in {"Wikidata", "Wikimedia geosearch"} for place in researched_places
+            ) else []
+        ),
+        "data_attribution": (
+            ("© OpenStreetMap contributors, ODbL. " if any(
+                place.get("data_source") == "OpenStreetMap" for place in researched_places
+            ) else "")
+            + ("Wikidata data, CC0. " if any(
+                place.get("data_source") == "Wikidata" for place in researched_places
+            ) else "")
+            + ("Wikimedia geosearch results; attribute the corresponding Wikipedia articles under their applicable licenses. " if any(
+                place.get("data_source") == "Wikimedia geosearch" for place in researched_places
+            ) else "")
+            + "Routing calculated using Valhalla."
+        )
+    }
+
+    print("\n" + "=" * 65)
+    print("TRAVEL RESEARCH COMPLETED")
+    print("=" * 65)
+
+    print("Places discovered:", len(places))
+    print("Places compared:", len(researched_places))
+
+    return result
+
+
+
+
+# ---------------------------------------------------------
+# SEQUENTIAL ITINERARY ROUTING
+# ---------------------------------------------------------
+
+def calculate_sequential_itinerary_routes(
+    plan_result: dict,
+    research_result: dict
+) -> dict:
+    """Calculate each itinerary leg in the order selected by the Planner.
+
+    First stop of each day: route from the corresponding city research
+    centre (a proxy, not a hotel location).
+    Later stops: route from the previous attraction to the next attraction.
+
+    The transport mode is taken from the Research Agent's verified
+    recommendation for the destination attraction. This function calculates
+    the actual leg distance/time for that mode; it does not compare modes
+    again for every leg.
+    """
+
+    if not isinstance(plan_result, dict):
+        raise ValueError("plan_result must be a dictionary.")
+    if not isinstance(research_result, dict):
+        raise ValueError("research_result must be a dictionary.")
+
+    itinerary = plan_result.get("itinerary")
+    destination_results = research_result.get("destination_results")
+
+    if not isinstance(itinerary, list) or not itinerary:
+        raise ValueError("The plan does not contain an itinerary.")
+    if not isinstance(destination_results, list) or not destination_results:
+        raise ValueError("Research result has no destination_results.")
+
+    destination_lookup = {}
+    place_lookup = {}
+
+    for item in destination_results:
+        destination = item.get("destination", {})
+        research = item.get("research", {})
+        destination_name = destination.get("name")
+        if not isinstance(destination_name, str) or not destination_name.strip():
+            continue
+
+        key = destination_name.strip().casefold()
+        destination_lookup[key] = destination
+        display_name = destination.get("display_name")
+        if isinstance(display_name, str):
+            destination_lookup[display_name.casefold()] = destination
+
+        for place in research.get("results", []):
+            place_name = place.get("name")
+            if not isinstance(place_name, str):
+                continue
+            place_lookup[(key, place_name.casefold())] = place
+
+    print("\n" + "=" * 65)
+    print("TRAVELLER.AI - SEQUENTIAL ITINERARY ROUTING")
+    print("=" * 65)
+
+    routed_legs = 0
+    unavailable_legs = 0
+    intercity_transfers = set()
+    last_itinerary_destination_key = None
+
+    for day in itinerary:
+        activities = day.get("activities", [])
+        if not isinstance(activities, list) or not activities:
+            continue
+
+        previous_place = None
+        previous_destination_key = None
+
+        for activity_index, activity in enumerate(activities):
+            destination_name = activity.get("destination") or day.get("destination")
+            if not isinstance(destination_name, str) or not destination_name.strip():
+                activity["sequential_route"] = {
+                    "status": "unavailable",
+                    "reason": "The activity has no verified research destination."
+                }
+                unavailable_legs += 1
+                continue
+
+            destination_key = destination_name.strip().casefold()
+            destination = destination_lookup.get(destination_key)
+            if destination is None:
+                # Match canonical destination name where the planner used
+                # a display label such as "Luzern, Switzerland".
+                destination = next(
+                    (value for key, value in destination_lookup.items()
+                     if key in destination_key or destination_key in key),
+                    None
+                )
+                if destination is not None:
+                    destination_key = destination["name"].casefold()
+
+            if destination is None:
+                activity["sequential_route"] = {
+                    "status": "unavailable",
+                    "reason": f"No research centre was found for {destination_name}."
+                }
+                unavailable_legs += 1
+                continue
+
+            if (
+                last_itinerary_destination_key is not None
+                and last_itinerary_destination_key != destination_key
+            ):
+                intercity_transfers.add(
+                    (last_itinerary_destination_key, destination.get("name"))
+                )
+            last_itinerary_destination_key = destination_key
+
+            place_name = activity.get("place_name")
+            place = place_lookup.get((destination_key, str(place_name).casefold()))
+            if place is None:
+                activity["sequential_route"] = {
+                    "status": "unavailable",
+                    "reason": "The attraction was not found in its destination research results."
+                }
+                unavailable_legs += 1
+                continue
+
+            if previous_place is not None and previous_destination_key == destination_key:
+                origin_latitude = previous_place.get("latitude")
+                origin_longitude = previous_place.get("longitude")
+                origin_name = previous_place.get("name", "Previous attraction")
+                origin_type = "previous_attraction"
+            else:
+                origin_latitude = destination.get("latitude")
+                origin_longitude = destination.get("longitude")
+                origin_name = f"{destination.get('name')} research centre"
+                origin_type = "research_centre_proxy"
+                if previous_destination_key and previous_destination_key != destination_key:
+                    intercity_transfers.add((previous_destination_key, destination_key))
+
+            destination_latitude = place.get("latitude")
+            destination_longitude = place.get("longitude")
+            mode = place.get("suggested_mode")
+
+            if mode not in SUPPORTED_MODES:
+                route = None
+                reason = "No verified transport mode was supplied for this attraction."
+            elif any(value is None for value in (
+                origin_latitude, origin_longitude,
+                destination_latitude, destination_longitude
+            )):
+                route = None
+                reason = "Coordinates are missing for this route segment."
+            else:
+                reason = None
+                try:
+                    route = calculate_route(
+                        float(origin_latitude),
+                        float(origin_longitude),
+                        float(destination_latitude),
+                        float(destination_longitude),
+                        SUPPORTED_MODES[mode]
+                    )
+                    time.sleep(SECONDS_BETWEEN_ROUTE_REQUESTS)
+                except Exception as error:
+                    route = None
+                    reason = f"Routing provider error: {type(error).__name__}: {error}"
+
+            if route is not None:
+                activity["sequential_route"] = {
+                    "status": "calculated",
+                    "provider": "Valhalla",
+                    "origin_name": origin_name,
+                    "origin_type": origin_type,
+                    "destination_name": place.get("name"),
+                    "mode": mode,
+                    "distance_km": route["distance_km"],
+                    "duration_minutes": route["duration_minutes"],
+                    "live_traffic": False
+                }
+                activity["travel_time_from_previous_stop_minutes"] = route["duration_minutes"]
+                activity["travel_distance_from_previous_stop_km"] = route["distance_km"]
+                routed_legs += 1
+                print(
+                    f"Day {day.get('day')} | {origin_name} -> {place.get('name')}: "
+                    f"{route['distance_km']} km, {route['duration_minutes']} min ({mode})"
+                )
+            else:
+                activity["sequential_route"] = {
+                    "status": "unavailable",
+                    "origin_name": origin_name,
+                    "origin_type": origin_type,
+                    "destination_name": place.get("name"),
+                    "mode": mode,
+                    "reason": reason or "No route was returned.",
+                    "live_traffic": False
+                }
+                activity["travel_time_from_previous_stop_minutes"] = None
+                activity["travel_distance_from_previous_stop_km"] = None
+                unavailable_legs += 1
+                print(
+                    f"Day {day.get('day')} | {origin_name} -> {place.get('name')}: "
+                    "route unavailable"
+                )
+
+            previous_place = place
+            previous_destination_key = destination_key
+
+    plan_result["routing_summary"] = {
+        "status": "completed_with_warnings" if unavailable_legs or intercity_transfers else "completed",
+        "provider": "Valhalla",
+        "legs_calculated": routed_legs,
+        "legs_unavailable": unavailable_legs,
+        "intercity_transfers_not_calculated": [
+            {"from": start, "to": end}
+            for start, end in sorted(intercity_transfers)
+        ],
+        "route_origin_note": (
+            "The first leg of each destination/day starts from its GeoNames-verified "
+            "city research centre, used only as a proxy because hotel coordinates "
+            "are not available. Later legs start from the previous attraction."
+        ),
+        "traffic_note": "Valhalla route estimates do not include live traffic."
+    }
+
+    if unavailable_legs:
+        plan_result.setdefault("planning_warnings", []).append(
+            f"Sequential route calculation was unavailable for {unavailable_legs} leg(s)."
+        )
+    if intercity_transfers:
+        transfers = ", ".join(
+            f"{start} to {end}" for start, end in sorted(intercity_transfers)
+        )
+        plan_result.setdefault("planning_warnings", []).append(
+            "Inter-city transfer route(s) have not yet been calculated: " + transfers + "."
+        )
+    plan_result.setdefault("planning_warnings", []).append(
+        "The first daily route starts from the city research centre, not the hotel; "
+        "hotel-to-attraction routing requires hotel coordinates."
+    )
+
+    print("\nSequential legs calculated:", routed_legs)
+    print("Sequential legs unavailable:", unavailable_legs)
+    print("Inter-city transfers not calculated:", len(intercity_transfers))
+
+    return plan_result
+
+
+# ---------------------------------------------------------
+# MULTI-DESTINATION RESEARCH
+# ---------------------------------------------------------
+
+def research_multiple_destinations(
+    destinations: list,
+    search_radius_metres: int = DEFAULT_SEARCH_RADIUS_METRES,
+    max_places_per_destination: int = MAX_POIS_TO_ROUTE
+) -> dict:
+    """
+    Research multiple verified destinations independently.
+
+    Expected input:
+    [
+        {
+            "name": "Lucerne",
+            "country_name": "Switzerland",
+            "country_code": "CH",
+            "latitude": 47.05048,
+            "longitude": 8.30635
+        },
+        ...
+    ]
+
+    Coordinates must come from the Destination Intelligence Agent /
+    verified geographic database. This function does not guess coordinates.
+
+    Each destination is researched independently using the existing
+    research_nearby_places() function. Results remain grouped by destination
+    so the Planner cannot accidentally treat one city's attractions as
+    belonging to another city.
+    """
+
+    if not isinstance(destinations, list) or not destinations:
+        raise ValueError(
+            "destinations must be a non-empty list of verified destinations."
+        )
+
+    if not 1 <= search_radius_metres <= MAX_SEARCH_RADIUS_METRES:
+        raise ValueError(
+            f"Search radius must be between 1 and "
+            f"{MAX_SEARCH_RADIUS_METRES} metres."
+        )
+
+    if not 1 <= max_places_per_destination <= 20:
+        raise ValueError(
+            "max_places_per_destination must be between 1 and 20."
+        )
+
+    destination_results = []
+    failed_destinations = []
+    seen_destinations = set()
+
+    print("\n" + "=" * 65)
+    print("TRAVELLER.AI - MULTI-DESTINATION RESEARCH")
+    print("=" * 65)
+    print("Destinations requested:", len(destinations))
+
+    for index, destination in enumerate(destinations, start=1):
+
+        if not isinstance(destination, dict):
+            raise ValueError(
+                f"Destination #{index} must be a dictionary."
+            )
+
+        name = (
+            destination.get("name")
+            or destination.get("destination_name")
+        )
+
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(
+                f"Destination #{index} is missing a valid name."
+            )
+
+        latitude = destination.get("latitude")
+        longitude = destination.get("longitude")
+
+        if latitude is None or longitude is None:
+            raise ValueError(
+                f"{name} is missing verified latitude/longitude. "
+                "The Research Agent will not guess coordinates."
+            )
+
+        try:
+            latitude = float(latitude)
+            longitude = float(longitude)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"{name} has invalid latitude/longitude values."
+            )
+
+        if not -90 <= latitude <= 90:
+            raise ValueError(f"{name} has an invalid latitude.")
+
+        if not -180 <= longitude <= 180:
+            raise ValueError(f"{name} has an invalid longitude.")
+
+        identity = (
+            str(destination.get("country_code") or "").upper(),
+            name.strip().casefold(),
+            round(latitude, 5),
+            round(longitude, 5)
+        )
+
+        if identity in seen_destinations:
+            print(f"Skipping duplicate destination: {name}")
+            continue
+
+        seen_destinations.add(identity)
+
+        country_name = destination.get("country_name")
+        display_name = (
+            f"{name.strip()}, {country_name}"
+            if country_name and country_name.casefold() not in name.casefold()
+            else name.strip()
+        )
+
+        print(
+            f"\n[{index}/{len(destinations)}] "
+            f"Researching {display_name}"
+        )
+
+        # Preserve all existing discovery, routing and accessibility
+        # behaviour. A failed city is recorded without discarding cities
+        # that were researched successfully earlier in this run.
+        try:
+            result = research_nearby_places(
+                destination_name=display_name,
+                latitude=latitude,
+                longitude=longitude,
+                search_radius_metres=search_radius_metres,
+                max_places=max_places_per_destination
+            )
+        except Exception as error:
+            failure = {
+                "name": name.strip(),
+                "display_name": display_name,
+                "country_code": destination.get("country_code"),
+                "error_type": type(error).__name__,
+                "error": str(error)
+            }
+            failed_destinations.append(failure)
+            print(
+                f"Research failed for {display_name}: "
+                f"{type(error).__name__}: {error}"
+            )
+            continue
+
+        # Explicitly attach destination identity to each attraction.
+        # This is the key safeguard for multi-city itinerary planning.
+        for place in result.get("results", []):
+            place["research_destination"] = display_name
+            place["research_destination_name"] = name.strip()
+            place["research_country_name"] = country_name
+            place["research_country_code"] = destination.get("country_code")
+
+        destination_results.append({
+            "destination": {
+                "name": name.strip(),
+                "display_name": display_name,
+                "country_name": country_name,
+                "country_code": destination.get("country_code"),
+                "latitude": latitude,
+                "longitude": longitude
+            },
+            "research": result
+        })
+
+    # An all-failed result is still a valid diagnostic result. Returning it
+    # allows the integration runner to explain the failure cleanly without
+    # calling the Planner with empty or misleading research.
+    combined_places = []
+    total_discovered = 0
+    total_compared = 0
+
+    for item in destination_results:
+        research = item["research"]
+        total_discovered += research.get("places_discovered", 0)
+        total_compared += research.get("places_compared", 0)
+        combined_places.extend(research.get("results", []))
+
+    combined_accessibility_summary = {}
+    for item in destination_results:
+        for status, count in item["research"].get(
+            "accessibility_summary", {}
+        ).items():
+            combined_accessibility_summary[status] = (
+                combined_accessibility_summary.get(status, 0) + count
+            )
+
+    combined_data_sources = {
+        place.get("data_source", "OpenStreetMap") for place in combined_places
+    }
+    if combined_data_sources == {"Wikidata"}:
+        combined_provider_label = "Wikidata fallback"
+    elif combined_data_sources == {"OpenStreetMap"}:
+        combined_provider_label = "OpenStreetMap"
+    elif combined_data_sources:
+        combined_provider_label = "Mixed: OpenStreetMap + Wikidata"
+    else:
+        combined_provider_label = "No discovery data"
+
+    final_result = {
+        "agent": "Travel Research Agent",
+        "version": "2.2-ranked-multi-source-fallback",
+        "research_mode": "independent_destination_research",
+        "research_status": (
+            "failed" if not destination_results
+            else "partial" if failed_destinations
+            else "completed"
+        ),
+        "destinations_requested": len(destinations),
+        "destinations_researched": len(destination_results),
+        "destinations_failed": len(failed_destinations),
+        "failed_destinations": failed_destinations,
+        "destination_results": destination_results,
+        "places_discovered_total": total_discovered,
+        "places_compared_total": total_compared,
+        "accessibility_summary": combined_accessibility_summary,
+        "results": combined_places,
+        "research_warnings": (
+            [
+                (
+                    f"Research for {item['display_name']} failed: "
+                    f"{item['error_type']}: {item['error']}"
+                )
+                for item in failed_destinations
+            ]
+            + [
+                (
+                    f"{item['destination'].get('name', 'A destination')} used Wikidata fallback. "
+                    "Coverage may be incomplete; visitor access, opening status and local transport remain unverified."
+                )
+                for item in destination_results
+                if item.get("research", {}).get("place_discovery_provider") == "Wikidata fallback"
+            ]
+        ),
+        "place_discovery_provider": combined_provider_label,
+        "routing_provider": "Valhalla",
+        "live_traffic_data": False,
+        "data_attribution": (
+            ("© OpenStreetMap contributors, ODbL. " if any(
+                place.get("data_source") == "OpenStreetMap" for place in combined_places
+            ) else "")
+            + ("Wikidata data, CC0. " if any(
+                place.get("data_source") == "Wikidata" for place in combined_places
+            ) else "")
+            + "Routing calculated using Valhalla."
+        )
+    }
+
+    print("\n" + "=" * 65)
+    print("MULTI-DESTINATION RESEARCH COMPLETED")
+    print("=" * 65)
+    print("Destinations researched:", len(destination_results))
+    print("Destinations failed:", len(failed_destinations))
+    print("Places discovered:", total_discovered)
+    print("Places compared:", total_compared)
+
+    return final_result
+
+
+# ---------------------------------------------------------
+# TEST RUN - LUCERNE, SWITZERLAND
+# ---------------------------------------------------------
+
+if __name__ == "__main__":
+
+    research_result = research_nearby_places(
+        destination_name="Lucerne, Switzerland",
+        latitude=47.05048,
+        longitude=8.30635,
+        search_radius_metres=25000,
+        max_places=8
+    )
+
+    print("\nFINAL SMART TRANSPORT RECOMMENDATIONS")
+    print("=" * 65)
+
+    for place in research_result["results"]:
+
+        print("\nPlace:", place["name"])
+        print("Category:", place["category"])
+
+        print(
+            "Accessibility:",
+            place["accessibility"]["classification"]
+        )
+
+        print(
+            "Accessibility evidence:",
+            "; ".join(place["accessibility"]["evidence"])
+        )
+
+        print(
+            "Straight-line distance:",
+            place["straight_line_distance_km"],
+            "km"
+        )
+
+        driving = place["transport_options"]["driving"]
+        walking = place["transport_options"]["walking"]
+
+        if driving:
+
+            print(
+                "Driving:",
+                driving["distance_km"],
+                "km |",
+                driving["duration_minutes"],
+                "minutes"
+            )
+
+        else:
+
+            print("Driving: Route unavailable")
+
+        if walking:
+
+            print(
+                "Walking:",
+                walking["distance_km"],
+                "km |",
+                walking["duration_minutes"],
+                "minutes"
+            )
+
+        else:
+
+            print("Walking: Route unavailable")
+
+        print("Suggested mode:", place["suggested_mode"])
+
+        print(
+            "Recommendation reason:",
+            place["recommendation_reason"]
+        )
+
+        print("Travel-time group:", place["travel_time_band"])
+
+    print("\n" + "=" * 65)
+    print("ACCESSIBILITY SUMMARY")
+    print("=" * 65)
+
+    for status, count in research_result["accessibility_summary"].items():
+        print(f"{status}: {count}")
+
+    print("\n" + "=" * 65)
+    print("TRAVEL-TIME GROUPS")
+    print("=" * 65)
+
+    for band, places in research_result["grouped_results"].items():
+
+        print(f"\n{band}:")
+
+        for place in places:
+
+            print(
+                f"- {place['name']} | "
+                f"{place['suggested_mode']} | "
+                f"{place['recommended_distance_km']} km | "
+                f"{place['recommended_time_minutes']} min"
+            )
+
+
+# ---------------------------------------------------------
+# INTER-CITY TRANSFER COMPARISON: DRIVING VS PUBLIC TRANSPORT
+# ---------------------------------------------------------
+
+def _duration_to_minutes(duration_value: str) -> Optional[int]:
+    """Convert Transport API duration strings such as 00d01:52:00 to minutes."""
+    if not isinstance(duration_value, str):
+        return None
+
+    try:
+        day_part, clock_part = duration_value.split("d", 1)
+        hours, minutes, seconds = clock_part.split(":")
+        total = (
+            int(day_part) * 24 * 60
+            + int(hours) * 60
+            + int(minutes)
+            + (1 if int(seconds) >= 30 else 0)
+        )
+        return total
+    except (ValueError, TypeError):
+        return None
+
+
+def _summarise_public_transport_connection(connection: dict) -> dict:
+    """Keep the useful comparison fields from one timetable connection."""
+    sections = connection.get("sections", [])
+    ride_sections = [
+        section for section in sections
+        if isinstance(section, dict) and isinstance(section.get("journey"), dict)
+    ]
+
+    products = []
+    for section in ride_sections:
+        journey = section.get("journey", {})
+        product = journey.get("name") or journey.get("category")
+        if product and product not in products:
+            products.append(str(product))
+
+    duration_minutes = _duration_to_minutes(connection.get("duration"))
+
+    return {
+        "duration": connection.get("duration"),
+        "duration_minutes": duration_minutes,
+        "departure": connection.get("from", {}).get("departure"),
+        "arrival": connection.get("to", {}).get("arrival"),
+        "departure_station": (
+            connection.get("from", {}).get("station", {}).get("name")
+        ),
+        "arrival_station": (
+            connection.get("to", {}).get("station", {}).get("name")
+        ),
+        "public_transport_legs": len(ride_sections),
+        "transfers": max(0, len(ride_sections) - 1),
+        "services": products,
+    }
+
+
+
+def _parse_iso_datetime(value):
+    """Parse an ISO date/time string returned by the Swiss Transport API."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _find_transfer_date(plan_result, from_name, to_name, trip_start_date):
+    """Find the itinerary day changing from one destination to the next."""
+    days = plan_result.get("itinerary", [])
+    if not isinstance(days, list):
+        return None, None, "The itinerary does not contain a valid days list."
+
+    previous_destination = None
+    target_day = None
+
+    for day in days:
+        if not isinstance(day, dict):
+            continue
+
+        destination = day.get("destination")
+        if not isinstance(destination, str) or not destination.strip():
+            activity_destinations = {
+                activity.get("destination").strip()
+                for activity in day.get("activities", [])
+                if isinstance(activity, dict)
+                and isinstance(activity.get("destination"), str)
+                and activity.get("destination").strip()
+            }
+            if len(activity_destinations) == 1:
+                destination = next(iter(activity_destinations))
+            else:
+                continue
+
+        destination_key = destination.casefold()
+        from_key = str(from_name).strip().casefold()
+        to_key = str(to_name).strip().casefold()
+
+        if previous_destination == from_key and destination_key == to_key:
+            target_day = day.get("day")
+            break
+
+        previous_destination = destination_key
+
+    if target_day is None:
+        return None, None, (
+            f"Could not identify the itinerary day for the transfer "
+            f"from {from_name} to {to_name}."
+        )
+
+    try:
+        day_number = int(target_day)
+        start_date = datetime.strptime(trip_start_date, "%Y-%m-%d").date()
+        if day_number < 1:
+            raise ValueError
+        transfer_date = start_date + timedelta(days=day_number - 1)
+        return transfer_date.isoformat(), day_number, None
+    except (TypeError, ValueError):
+        return None, target_day, "The trip start date or transfer day number is invalid."
+
+
+def _build_departure_window(departure_time, flexibility_minutes):
+    """Build an inclusive local-time search window around the requested time."""
+    try:
+        requested = datetime.strptime(departure_time, "%H:%M")
+    except (TypeError, ValueError):
+        return None
+
+    if isinstance(flexibility_minutes, bool) or not isinstance(flexibility_minutes, int):
+        flexibility_minutes = 0
+    flexibility_minutes = max(0, min(flexibility_minutes, 180))
+
+    lower = requested - timedelta(minutes=flexibility_minutes)
+    upper = requested + timedelta(minutes=flexibility_minutes)
+    return {
+        "requested_time": requested.strftime("%H:%M"),
+        "flexibility_minutes": flexibility_minutes,
+        "earliest_time": lower.strftime("%H:%M"),
+        "latest_time": upper.strftime("%H:%M"),
+    }
+
+
+def _time_is_within_window(api_datetime, travel_date, earliest_time, latest_time):
+    """Check the API departure date and local time against the requested window."""
+    parsed = _parse_iso_datetime(api_datetime)
+    if parsed is None:
+        return False
+    try:
+        expected_date = datetime.strptime(travel_date, "%Y-%m-%d").date()
+        earliest = datetime.strptime(earliest_time, "%H:%M").time()
+        latest = datetime.strptime(latest_time, "%H:%M").time()
+    except ValueError:
+        return False
+
+    return (
+        parsed.date() == expected_date
+        and earliest <= parsed.time().replace(tzinfo=None) <= latest
+    )
+
+
+def is_timetable_horizon_error(response_body: str) -> bool:
+    """Identify provider errors caused by querying beyond its loaded timetable."""
+    body = str(response_body or "").casefold()
+    return any(phrase in body for phrase in (
+        "outside of loaded timetable window",
+        "outside the loaded timetable window",
+        "outside timetable window",
+    ))
+
+
+def calculate_intercity_transfers(
+    plan_result: dict,
+    research_result: dict,
+    travel_request_result: dict
+) -> dict:
+    """
+    Compare driving and Swiss public transport for each inter-city transfer, using the itinerary-derived transfer date and requested departure window.
+
+    Driving is calculated independently of travel date using Valhalla.
+    Public transport is queried only when both an exact travel date and
+    departure time are supplied. No current-day timetable is substituted
+    for a future trip. Flexible departure requests use a bounded time window.
+    """
+
+    if not isinstance(plan_result, dict):
+        raise ValueError("plan_result must be a dictionary.")
+    if not isinstance(research_result, dict):
+        raise ValueError("research_result must be a dictionary.")
+    if not isinstance(travel_request_result, dict):
+        raise ValueError("travel_request_result must be a dictionary.")
+
+    routing_summary = plan_result.get("routing_summary", {})
+    pending_transfers = routing_summary.get(
+        "intercity_transfers_not_calculated", []
+    )
+    destination_results = research_result.get("destination_results", [])
+    trip_details = travel_request_result.get("trip_details", {})
+
+    trip_start_date = trip_details.get("start_date") or trip_details.get("travel_date")
+    departure_time = (
+        trip_details.get("departure_time")
+        or trip_details.get("intercity_departure_time")
+    )
+    flexibility_minutes = trip_details.get("departure_time_flexibility_minutes")
+    if flexibility_minutes is None:
+        flexibility_minutes = (
+            60 if trip_details.get("departure_time_flexibility") == "flexible"
+            else 0
+        )
+    departure_window = (
+        _build_departure_window(departure_time, flexibility_minutes)
+        if departure_time else None
+    )
+
+    destination_lookup = {}
+    for item in destination_results:
+        destination = item.get("destination", {})
+        name = destination.get("name")
+        if isinstance(name, str) and name.strip():
+            destination_lookup[name.strip().casefold()] = destination
+            display_name = destination.get("display_name")
+            if isinstance(display_name, str) and display_name.strip():
+                destination_lookup[display_name.strip().casefold()] = destination
+
+    print("\n" + "=" * 68)
+    print("TRAVELLER.AI - INTER-CITY MODE COMPARISON")
+    print("=" * 68)
+
+    comparisons = []
+
+    for transfer in pending_transfers:
+        from_name = transfer.get("from")
+        to_name = transfer.get("to")
+        from_destination = destination_lookup.get(str(from_name).casefold())
+        to_destination = destination_lookup.get(str(to_name).casefold())
+
+        comparison = {
+            "from": from_name,
+            "to": to_name,
+            "transfer_date": None,
+            "transfer_day_number": None,
+            "requested_departure_time": departure_time,
+            "departure_window": departure_window,
+            "driving": {"status": "unavailable"},
+            "public_transport": {"status": "not_calculated"},
+            "recommendation": None,
+        }
+
+        if trip_start_date:
+            transfer_date, transfer_day, transfer_date_error = _find_transfer_date(
+                plan_result, from_name, to_name, trip_start_date
+            )
+            comparison["transfer_date"] = transfer_date
+            comparison["transfer_day_number"] = transfer_day
+        else:
+            transfer_date = None
+            transfer_day = None
+            transfer_date_error = (
+                "An exact trip start date is required to calculate the transfer date."
+            )
+
+        if not from_destination or not to_destination:
+            reason = "Verified destination coordinates were not found."
+            comparison["driving"] = {"status": "unavailable", "reason": reason}
+            comparison["public_transport"] = {
+                "status": "unavailable",
+                "reason": reason
+            }
+            comparisons.append(comparison)
+            print(f"{from_name} -> {to_name}: coordinates unavailable.")
+            continue
+
+        origin_lat = from_destination.get("latitude")
+        origin_lon = from_destination.get("longitude")
+        destination_lat = to_destination.get("latitude")
+        destination_lon = to_destination.get("longitude")
+
+        if any(value is None for value in (
+            origin_lat, origin_lon, destination_lat, destination_lon
+        )):
+            reason = "One or both city research-centre coordinates are missing."
+            comparison["driving"] = {"status": "unavailable", "reason": reason}
+            comparison["public_transport"] = {
+                "status": "unavailable",
+                "reason": reason
+            }
+            comparisons.append(comparison)
+            print(f"{from_name} -> {to_name}: coordinates unavailable.")
+            continue
+
+        # Driving route: city research centre to city research centre.
+        try:
+            driving_route = calculate_route(
+                float(origin_lat),
+                float(origin_lon),
+                float(destination_lat),
+                float(destination_lon),
+                "auto"
+            )
+            if driving_route:
+                comparison["driving"] = {
+                    "status": "calculated",
+                    "provider": "Valhalla",
+                    "origin_note": "City research-centre coordinates; not hotel locations.",
+                    "distance_km": driving_route["distance_km"],
+                    "duration_minutes": driving_route["duration_minutes"],
+                    "live_traffic": False
+                }
+            else:
+                comparison["driving"] = {
+                    "status": "unavailable",
+                    "reason": "Valhalla returned no route."
+                }
+        except Exception as error:
+            comparison["driving"] = {
+                "status": "unavailable",
+                "reason": f"{type(error).__name__}: {error}"
+            }
+
+        # This timetable adapter is specifically for Switzerland. Do not
+        # send unrelated countries to a country-specific transport provider.
+        from_country = str(from_destination.get("country_code") or "").upper()
+        to_country = str(to_destination.get("country_code") or "").upper()
+        if from_country != "CH" or to_country != "CH":
+            comparison["public_transport"] = {
+                "status": "provider_not_supported_for_region",
+                "reason": (
+                    "The current public-transport adapter uses Swiss timetable "
+                    "data only. A country-specific provider is needed for this route."
+                )
+            }
+        # Public transport uses the itinerary-derived transfer date, not
+        # the overall trip start date. Flexible departures use a time window.
+        if from_country != "CH" or to_country != "CH":
+            comparison["public_transport"] = {
+                "status": "provider_not_supported_for_region",
+                "reason": (
+                    "The current public-transport adapter uses Swiss timetable "
+                    "data only. A country-specific provider is needed for this route."
+                )
+            }
+        elif not trip_start_date:
+            comparison["public_transport"] = {
+                "status": "date_required",
+                "reason": (
+                    "An exact trip start date is required to derive the inter-city "
+                    "transfer date from the itinerary."
+                )
+            }
+        elif not transfer_date:
+            comparison["public_transport"] = {
+                "status": "transfer_date_unresolved",
+                "reason": transfer_date_error
+            }
+        elif not departure_window:
+            comparison["public_transport"] = {
+                "status": "departure_time_required",
+                "reason": (
+                    "A departure time is required for a meaningful timetable comparison."
+                )
+            }
+        else:
+            try:
+                response = httpx.get(
+                    SWISS_TRANSPORT_API_URL,
+                    params={
+                        "from": f"{float(origin_lat)},{float(origin_lon)}",
+                        "to": f"{float(destination_lat)},{float(destination_lon)}",
+                        "date": transfer_date,
+                        "time": departure_window["earliest_time"],
+                        "isArrivalTime": 0,
+                        "limit": 10,
+                    },
+                    headers=HEADERS,
+                    timeout=30
+                )
+                response.raise_for_status()
+                payload = response.json()
+                raw_connections = payload.get("connections", [])
+
+                options = [
+                    _summarise_public_transport_connection(item)
+                    for item in raw_connections
+                    if isinstance(item, dict)
+                ]
+                options = [
+                    item for item in options
+                    if item.get("duration_minutes") is not None
+                    and _time_is_within_window(
+                        item.get("departure"),
+                        transfer_date,
+                        departure_window["earliest_time"],
+                        departure_window["latest_time"]
+                    )
+                ]
+
+                unique_options = {}
+                for option in options:
+                    key = (
+                        option.get("departure"),
+                        option.get("arrival"),
+                        option.get("departure_station"),
+                        option.get("arrival_station"),
+                    )
+                    unique_options[key] = option
+                options = sorted(
+                    unique_options.values(),
+                    key=lambda item: item["duration_minutes"]
+                )
+
+                if options:
+                    comparison["public_transport"] = {
+                        "status": "calculated",
+                        "provider": "Transport API",
+                        "data_source": "Timetable data: opentransportdata.swiss",
+                        "travel_date": transfer_date,
+                        "transfer_day_number": transfer_day,
+                        "requested_departure_time": departure_time,
+                        "departure_window": departure_window,
+                        "options": options,
+                        "recommended_option": options[0],
+                    }
+                else:
+                    comparison["public_transport"] = {
+                        "status": "no_connections_in_requested_window",
+                        "reason": (
+                            "No public-transport connections were returned within "
+                            "the requested departure window on the transfer date."
+                        ),
+                        "travel_date": transfer_date,
+                        "departure_window": departure_window,
+                    }
+            except httpx.HTTPStatusError as error:
+                # Keep the provider's response body: it often explains whether
+                # a date is outside the timetable publication horizon or an
+                # input parameter was rejected. Never label this as no service.
+                provider_response = error.response
+                response_body = (provider_response.text or "").strip()
+                horizon_error = is_timetable_horizon_error(response_body)
+                comparison["public_transport"] = {
+                    "status": (
+                        "outside_timetable_window" if horizon_error
+                        else "provider_http_error"
+                    ),
+                    "http_status": provider_response.status_code,
+                    "reason": (
+                        "The requested travel date is outside the transport provider's "
+                        "currently loaded timetable window. This does not mean that "
+                        "public transport is unavailable; retry when the date enters "
+                        "the published timetable horizon."
+                        if horizon_error else
+                        f"Transport provider returned HTTP {provider_response.status_code}. "
+                        f"Response: {response_body[:1000] or 'No response body supplied.'}"
+                    ),
+                    "provider_response_excerpt": response_body[:1000],
+                    "travel_date": transfer_date,
+                    "departure_window": departure_window,
+                }
+            except Exception as error:
+                comparison["public_transport"] = {
+                    "status": "unavailable",
+                    "reason": f"{type(error).__name__}: {error}",
+                    "travel_date": transfer_date,
+                    "departure_window": departure_window,
+                }
+
+        driving_minutes = (
+            comparison["driving"].get("duration_minutes")
+            if comparison["driving"].get("status") == "calculated"
+            else None
+        )
+        transit_minutes = (
+            comparison["public_transport"].get("recommended_option", {}).get("duration_minutes")
+            if comparison["public_transport"].get("status") == "calculated"
+            else None
+        )
+
+        if driving_minutes is not None and transit_minutes is not None:
+            if driving_minutes < transit_minutes:
+                comparison["recommendation"] = {
+                    "mode": "driving",
+                    "reason": "The calculated driving estimate is shorter for this query."
+                }
+            elif transit_minutes < driving_minutes:
+                comparison["recommendation"] = {
+                    "mode": "public_transport",
+                    "reason": "The best returned public-transport connection is faster for this query."
+                }
+            else:
+                comparison["recommendation"] = {
+                    "mode": "tie",
+                    "reason": "Both options have the same estimated journey duration."
+                }
+        else:
+            comparison["recommendation"] = {
+                "mode": None,
+                "reason": (
+                    "A like-for-like recommendation is not available until both "
+                    "driving and dated public-transport results are available."
+                )
+            }
+
+        comparisons.append(comparison)
+
+        print(f"\n{from_name} -> {to_name}")
+        if comparison["driving"].get("status") == "calculated":
+            print(
+                "  Driving:",
+                comparison["driving"]["distance_km"], "km,",
+                comparison["driving"]["duration_minutes"], "minutes (Valhalla estimate)"
+            )
+        else:
+            print("  Driving unavailable:", comparison["driving"].get("reason"))
+
+        transit = comparison["public_transport"]
+        if transit.get("status") == "calculated":
+            best = transit["recommended_option"]
+            print(
+                "  Public transport:",
+                best["duration_minutes"], "minutes;",
+                best["transfers"], "transfer(s);",
+                "departure", best.get("departure"),
+                "arrival", best.get("arrival")
+            )
+        else:
+            print(
+                "  Public transport:",
+                transit.get("status"),
+                "-",
+                transit.get("reason")
+            )
+
+        if comparison["recommendation"].get("mode"):
+            print(
+                "  Faster option:",
+                comparison["recommendation"]["mode"]
+            )
+
+        time.sleep(1)
+
+    plan_result["intercity_comparison"] = comparisons
+
+    # Remove the stale warning added before the comparison was performed.
+    warnings = plan_result.setdefault("planning_warnings", [])
+    warnings[:] = [
+        warning for warning in warnings
+        if not (
+            isinstance(warning, str)
+            and warning.startswith(
+                "Inter-city transfer route(s) have not yet been calculated:"
+            )
+        )
+    ]
+
+    routing_summary["intercity_transfers_not_calculated"] = []
+    routing_summary["intercity_transfers_compared"] = len(comparisons)
+    routing_summary["intercity_comparison_status"] = (
+        "completed" if all(
+            item["driving"].get("status") == "calculated"
+            and item["public_transport"].get("status") == "calculated"
+            for item in comparisons
+        ) else "completed_with_missing_data"
+    )
+    plan_result["routing_summary"] = routing_summary
+
+    for item in comparisons:
+        transit_status = item.get("public_transport", {}).get("status")
+        if transit_status == "date_required":
+            warnings.append(
+                f"{item.get('from')} to {item.get('to')}: an exact trip start date "
+                "is needed to calculate the transfer date."
+            )
+        elif transit_status == "transfer_date_unresolved":
+            warnings.append(
+                f"{item.get('from')} to {item.get('to')}: "
+                + item.get("public_transport", {}).get(
+                    "reason", "Transfer date unresolved."
+                )
+            )
+        elif transit_status == "departure_time_required":
+            warnings.append(
+                f"{item.get('from')} to {item.get('to')}: an explicit departure time "
+                "is required for the timetable comparison."
+            )
+        elif transit_status == "no_connections_in_requested_window":
+            warnings.append(
+                f"{item.get('from')} to {item.get('to')}: no timetable connections "
+                "were returned in the requested departure window."
+            )
+
+    print("\nInter-city transfers compared:", len(comparisons))
+    return plan_result
+

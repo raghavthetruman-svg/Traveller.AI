@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+chroma_db/
+.vscode/
+Backup/
+memory/
+data/
+pgvector/
+pgvector.zip
+.pytest_cache/
+*.log
