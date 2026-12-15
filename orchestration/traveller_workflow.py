@@ -203,7 +203,8 @@ def _merge_research_results(initial_result, retry_result, requested_count):
     return output
 
 
-def _retry_failed_destinations(initial_result, all_destinations, callback=None, selected_themes=None):
+def _retry_failed_destinations(initial_result, all_destinations, callback=None):
+    """Retry failed destinations using only the Research Agent's supported inputs."""
     failures = initial_result.get("failed_destinations", []) or []
     if not failures:
         return initial_result
@@ -220,14 +221,10 @@ def _retry_failed_destinations(initial_result, all_destinations, callback=None, 
     from agents.travel_research_agent_v1 import research_multiple_destinations
 
     _notify(callback, f"Retrying research for {len(retry_inputs)} destination(s).")
-    retry_kwargs = {}
-    if selected_themes:
-        retry_kwargs["selected_themes"] = selected_themes
     retry_result = research_multiple_destinations(
         destinations=retry_inputs,
         search_radius_metres=25000,
         max_places_per_destination=8,
-        **retry_kwargs,
     )
     return _merge_research_results(
         initial_result,
@@ -316,41 +313,64 @@ def run_travel_workflow(
             selected_name = str(selected.get("name") or "").strip()
             country_code = selected.get("country_code")
             country_name = selected.get("country_name")
-            if not selected_name or entity_type not in {"city", "region"}:
+            if not selected_name or entity_type not in {"city", "region", "country"}:
                 result.update({
-                    "status":"needs_clarification", "stage":"destination_selection",
-                    "clarifications_required":["Please select a supported city or administrative region from the destination suggestions."],
+                    "status": "needs_clarification",
+                    "stage": "destination_selection",
+                    "clarifications_required": [
+                        "Please select a verified country, city or administrative region from the destination suggestions."
+                    ],
                 })
                 return result
+
             request_result["extracted_destinations"] = [{
-                "name": selected_name, "entity_type": entity_type,
-                "country_context": country_name,
+                "name": selected_name,
+                "entity_type": entity_type,
+                "country_context": country_name if entity_type != "country" else None,
             }]
             request_result["verified_countries"] = []
             request_result["verified_cities"] = []
             request_result["verified_regions"] = []
             request_result["verified_country_contexts"] = ([{
-                "country_code":country_code, "country_name":country_name,
-            }] if country_code and country_name else [])
+                "country_code": country_code,
+                "country_name": country_name or selected_name,
+            }] if country_code else [])
             request_result["unsupported_destinations"] = []
             request_result["status"] = "identified"
-            if entity_type == "city":
+
+            if entity_type == "country":
+                # Keep the selected database country record authoritative.
+                # The research builder expands it into verified populated-place
+                # hubs; it must never infer a capital or fabricate coordinates.
+                request_result["verified_countries"] = [{
+                    "requested_name": selected_name,
+                    "country_name": country_name or selected_name,
+                    "status": "identified",
+                    "matches": [selected],
+                }]
+            elif entity_type == "city":
                 request_result["verified_cities"] = [{
-                    "requested_name":selected_name, "country_name":country_name,
-                    "country_code":country_code, "status":"identified",
-                    "matches":[selected],
+                    "requested_name": selected_name,
+                    "country_name": country_name,
+                    "country_code": country_code,
+                    "status": "identified",
+                    "matches": [selected],
                 }]
             else:
                 request_result["verified_regions"] = [{
-                    "requested_name":selected_name, "country_context":country_name,
-                    "status":"identified", "count":1, "matches":[selected],
+                    "requested_name": selected_name,
+                    "country_context": country_name,
+                    "status": "identified",
+                    "count": 1,
+                    "matches": [selected],
                 }]
+
             request_result["summary"] = {
                 **(request_result.get("summary") or {}),
-                "countries_found":0,
-                "cities_found":len(request_result["verified_cities"]),
-                "regions_found":len(request_result["verified_regions"]),
-                "unsupported_entities":0,
+                "countries_found": len(request_result["verified_countries"]),
+                "cities_found": len(request_result["verified_cities"]),
+                "regions_found": len(request_result["verified_regions"]),
+                "unsupported_entities": 0,
             }
         result["travel_request_result"] = request_result
 
@@ -419,14 +439,12 @@ def run_travel_workflow(
         stage("travel_research", f"Researching {len(destinations)} verified destination(s).")
         from agents.travel_research_agent_v1 import research_multiple_destinations
 
-        research_kwargs = {}
-        if selected_themes:
-            research_kwargs["selected_themes"] = selected_themes
+        # The Research Agent discovers and evaluates places; it does not accept
+        # selected_themes. Keep themes in workflow state for the itinerary planner.
         initial_research = research_multiple_destinations(
             destinations=destinations,
             search_radius_metres=25000,
             max_places_per_destination=8,
-            **research_kwargs,
         )
 
         stage("research_retry", "Checking research coverage and retrying failed destinations when possible.")
@@ -434,7 +452,6 @@ def run_travel_workflow(
             initial_research,
             destinations,
             callback=progress_callback,
-            selected_themes=selected_themes,
         )
         result["research_result"] = research_result
 

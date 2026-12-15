@@ -6,6 +6,7 @@ import html
 import textwrap
 
 from streamlit_searchbox import st_searchbox
+from tools.destination_resolver import search_destination_suggestions
 
 # ==========================================================
 # TRAVELLER.AI
@@ -56,49 +57,28 @@ def render_html(content):
 
 def search_destination_options(search_term: str):
     """
-    Fetch database-backed destination suggestions for the inline searchbox.
-    Search begins after three characters. The selected value is the complete
-    geographic record, not merely the visible label.
+    Use the same simple, proven search callback as autocomplete_smoke_test.py.
+    Exceptions are intentionally not swallowed during diagnosis: if the main
+    app encounters a resolver error, Streamlit should show the real traceback.
     """
     term = (search_term or "").strip()
     if len(term) < 3:
         return []
 
-    try:
-        from tools.destination_resolver import search_destination_suggestions
-
-        records = search_destination_suggestions(term, limit=15)
-    except Exception as error:
-        # Keep the app usable and make the database issue visible in the UI.
-        st.session_state["destination_autocomplete_error"] = (
-            f"{type(error).__name__}: {error}"
-        )
-        return []
-
-    st.session_state.pop("destination_autocomplete_error", None)
+    records = search_destination_suggestions(term, limit=10)
     options = []
 
     for record in records:
-        entity_type = record.get("entity_type")
-        name = record.get("name") or record.get("country_name")
+        name = record.get("name") or record.get("country_name") or "Unknown destination"
+        entity_type = (record.get("entity_type") or "place").title()
         country = record.get("country_name")
 
-        if not name:
-            continue
-
-        if entity_type == "country":
-            label = f"{name} — Country"
-        elif entity_type == "region":
-            label = f"{name} — Region"
-            if country:
-                label += f" · {country}"
+        if country and entity_type.lower() != "country":
+            label = f"{name} — {entity_type} · {country}"
         else:
-            label = f"{name} — City"
-            if country:
-                label += f" · {country}"
+            label = f"{name} — {entity_type}"
 
-        # The second tuple element is returned by the component on selection.
-        options.append((label, dict(record)))
+        options.append((label, record))
 
     return options
 
@@ -668,25 +648,13 @@ with st.container(border=True):
     # the searchbox from receiving live keystrokes and refreshing suggestions.
     destination_selection = st_searchbox(
         search_function=search_destination_options,
+        placeholder="Type a destination (e.g. Switzerland, Lucerne, Goa)",
         label="Destination",
-        placeholder="Type at least 3 letters — e.g. Switzerland, Lucerne, Goa...",
-        key="traveller_destination_search",
-        debounce=300,
-        clear_on_submit=False,
-        edit_after_submit="current",
-        default_use_searchterm=True,
+        default=None,
+        default_use_searchterm=False,
         rerun_on_update=True,
-        style_overrides={
-            "searchbox": {
-                "border": "1px solid #E2EAE5",
-                "borderRadius": "10px",
-                "minHeight": "45px",
-                "fontFamily": "Manrope, sans-serif",
-            },
-            "dropdown": {
-                "borderRadius": "10px",
-            },
-        },
+        debounce=300,
+        key="traveller_destination_search",
     )
 
     destination, selected_destination_record = get_destination_selection(
