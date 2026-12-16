@@ -112,6 +112,8 @@ Return ONLY one valid JSON object using this structure:
         "start_date": null,
         "end_date": null,
         "origin_city": null,
+        "departure_time": null,
+        "departure_time_flexibility_minutes": null,
         "budget": {
             "amount": 200000,
             "currency": "INR",
@@ -185,11 +187,16 @@ PREFERENCES
 26. If a preference is not provided, use null.
 27. The "other" field must be a list.
 
+DEPARTURE PREFERENCE
+28. Extract a requested inter-city departure time only when explicitly stated, using 24-hour HH:MM format.
+29. Extract departure_time_flexibility_minutes as an integer from 0 to 180 when explicitly stated; otherwise use null.
+30. Do not confuse an inter-city transfer time with the international arrival or departure flight time.
+
 GENERAL
-28. Use null for missing individual values.
-29. Do not invent any information.
-30. Return valid JSON only.
-31. Do not include Markdown code fences or explanations.
+31. Use null for missing individual values.
+32. Do not invent any information.
+33. Return valid JSON only.
+34. Do not include Markdown code fences or explanations.
 """
 
     messages = [
@@ -295,6 +302,180 @@ GENERAL
     )
 
 
+def merge_selected_destination(extraction, selected_destination):
+    """Merge an authoritative autocomplete selection without dropping other places.
+
+    Kept as a backward-compatible public helper for existing UI code and
+    regression tests. The selected record is placed first and replaces an
+    extracted candidate with the same case-insensitive name and entity type.
+    Other extracted destinations remain in their original order.
+    """
+    if not isinstance(selected_destination, dict):
+        raise ValueError("Selected destination must be a dictionary.")
+
+    selected_name = str(
+        selected_destination.get("name")
+        or selected_destination.get("country_name")
+        or ""
+    ).strip()
+    selected_type = selected_destination.get("entity_type")
+
+    if not selected_name or selected_type not in {"city", "region", "country"}:
+        raise ValueError(
+            "The selected destination record is incomplete or has an "
+            "unsupported geographic type. Please select a destination again."
+        )
+
+    country_context = None
+    if selected_type in {"city", "region"}:
+        context = selected_destination.get("country_name")
+        if isinstance(context, str) and context.strip():
+            country_context = context.strip()
+
+    selected = {
+        "name": selected_name,
+        "entity_type": selected_type,
+        "country_context": country_context,
+    }
+
+    result = dict(extraction) if isinstance(extraction, dict) else {}
+    existing = result.get("destinations", [])
+    if not isinstance(existing, list):
+        existing = []
+
+    # The selected autocomplete record is authoritative for its exact entity.
+    retained = []
+    for candidate in existing:
+        if not isinstance(candidate, dict):
+            retained.append(candidate)
+            continue
+        candidate_name = candidate.get("name")
+        candidate_type = candidate.get("entity_type")
+        if (
+            isinstance(candidate_name, str)
+            and candidate_type == selected_type
+            and candidate_name.strip().casefold() == selected_name.casefold()
+        ):
+            continue
+        retained.append(candidate)
+
+    result["destinations"] = [selected] + retained
+    return result
+
+
+def should_run_destination_completeness_pass(user_request, extraction):
+    """
+    Detect requests where a second, destination-only extraction is warranted.
+
+    This is only a trigger, not a destination parser: no place names are
+    inferred from punctuation or keywords. The focused LLM pass still returns
+    candidate names, and the geographic resolver remains the authority.
+    """
+    text = str(user_request or "")
+    destinations = extraction.get("destinations", []) if isinstance(extraction, dict) else []
+    if not isinstance(destinations, list):
+        destinations = []
+
+    has_coordination = bool(
+        re.search(r"\b(?:and|between)\b|&|,", text, flags=re.IGNORECASE)
+    )
+    return has_coordination
+
+
+def merge_destination_candidates(primary, secondary):
+    """Merge two model candidate lists without dropping or duplicating places."""
+    merged = []
+    positions = {}
+
+    for candidate in list(primary or []) + list(secondary or []):
+        if not isinstance(candidate, dict):
+            continue
+        name = candidate.get("name")
+        entity_type = candidate.get("entity_type")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if entity_type not in {"country", "city", "region", "attraction", "other"}:
+            continue
+
+        clean = {
+            "name": name.strip(),
+            "entity_type": entity_type,
+            "country_context": (
+                candidate.get("country_context").strip()
+                if isinstance(candidate.get("country_context"), str)
+                and candidate.get("country_context").strip()
+                else None
+            ),
+        }
+        key = (clean["name"].casefold(), entity_type)
+        if key not in positions:
+            positions[key] = len(merged)
+            merged.append(clean)
+        else:
+            index = positions[key]
+            # Preserve an existing context unless the second pass supplies one.
+            if not merged[index].get("country_context") and clean.get("country_context"):
+                merged[index]["country_context"] = clean["country_context"]
+
+    return merged
+
+
+def extract_destination_candidates_only(user_request):
+    """
+    Focused second pass to reduce omissions in multi-destination requests.
+    It extracts candidates only; it does not validate or approve any place.
+    """
+    client = get_sarvam_client()
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Extract every geographical destination explicitly named in the user request. "
+                "Pay particular attention to lists and coordinated phrases such as 'A and B', "
+                "'between A and B', and comma-separated place names. Do not omit any named "
+                "place. Do not invent nearby places. Preserve spelling. Return only JSON in "
+                "this schema: {\"destinations\":[{\"name\":\"place\", "
+                "\"entity_type\":\"city|country|region|attraction|other\", "
+                "\"country_context\":\"country or null\"}]} ."
+            ),
+        },
+        {"role": "user", "content": user_request},
+    ]
+
+    response = client.chat.completions_v2(
+        model=SARVAM_MODEL,
+        messages=messages,
+        temperature=0.0,
+        max_tokens=1200,
+        reasoning_effort=None,
+        response_format={"type": "json_object"},
+    )
+
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        raise ValueError("Destination completeness check returned no model choices.")
+    message = getattr(choices[0], "message", None)
+    content = getattr(message, "content", None) if message is not None else None
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+            elif isinstance(getattr(part, "text", None), str):
+                parts.append(part.text)
+        content = "".join(parts)
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Destination completeness check returned an empty response.")
+
+    parsed = parse_llm_json(content.strip())
+    destinations = parsed.get("destinations") if isinstance(parsed, dict) else None
+    if not isinstance(destinations, list):
+        raise ValueError("Destination completeness check did not return a destinations list.")
+    return destinations
+
+
 # ---------------------------------------------------------
 # 4. VALIDATE AND NORMALISE TRIP DETAILS
 # ---------------------------------------------------------
@@ -372,6 +553,41 @@ def normalise_trip_details(extraction, trip_details_override=None):
 
     if not isinstance(origin_city, str):
         origin_city = None
+
+    # Preserve and validate the requested inter-city departure preference.
+    # Explicit form values take precedence because `details` is the override
+    # whenever the application supplies one.
+    departure_time = details.get("departure_time")
+    departure_time_flexibility_minutes = details.get(
+        "departure_time_flexibility_minutes"
+    )
+    departure_validation_warnings = []
+
+    if departure_time is not None:
+        if not isinstance(departure_time, str) or not re.fullmatch(
+            r"(?:[01]\d|2[0-3]):[0-5]\d", departure_time.strip()
+        ):
+            departure_validation_warnings.append(
+                "The inter-city departure time must use 24-hour HH:MM format."
+            )
+            departure_time = None
+        else:
+            departure_time = departure_time.strip()
+
+    if departure_time_flexibility_minutes is not None:
+        if (
+            isinstance(departure_time_flexibility_minutes, bool)
+            or not isinstance(departure_time_flexibility_minutes, int)
+            or not 0 <= departure_time_flexibility_minutes <= 180
+        ):
+            departure_validation_warnings.append(
+                "Departure-time flexibility must be a whole number from 0 to 180 minutes."
+            )
+            departure_time_flexibility_minutes = None
+
+    # A flexibility window without a requested departure time has no meaning.
+    if departure_time is None:
+        departure_time_flexibility_minutes = None
 
     # Budget validation
     budget = details.get("budget")
@@ -472,6 +688,9 @@ def normalise_trip_details(extraction, trip_details_override=None):
         "end_date": end_date,
         "date_validation_warnings": date_validation_warnings,
         "origin_city": origin_city,
+        "departure_time": departure_time,
+        "departure_time_flexibility_minutes": departure_time_flexibility_minutes,
+        "departure_validation_warnings": departure_validation_warnings,
         "budget": {
             "amount": amount,
             "currency": currency,
@@ -498,6 +717,7 @@ def normalise_trip_details(extraction, trip_details_override=None):
 def assess_request_completeness(trip_details):
     """Block planning when explicit dates contradict an explicit duration."""
     questions = list(trip_details.get("date_validation_warnings", []) or [])
+    questions.extend(trip_details.get("departure_validation_warnings", []) or [])
     start_raw = trip_details.get("start_date")
     end_raw = trip_details.get("end_date")
     duration = trip_details.get("duration_days")
@@ -580,8 +800,28 @@ def analyse_travel_request(
             "trip_details": {},
         }
     else:
-        # Sarvam is needed only when the user typed a destination manually.
+        # Sarvam extracts the complete request first. For coordinated or
+        # comma-separated requests, run a small destination-only completeness
+        # pass because the primary extraction has demonstrably omitted named
+        # cities in real requests. Both passes are merged; neither is trusted
+        # as geographical truth until the resolver verifies each candidate.
         extraction = extract_travel_request(user_request)
+        if should_run_destination_completeness_pass(user_request, extraction):
+            try:
+                recovered_candidates = extract_destination_candidates_only(user_request)
+            except Exception as error:
+                raise ValueError(
+                    "Traveller.AI could not complete its destination completeness check. "
+                    "Planning has been stopped to avoid silently omitting a requested place. "
+                    f"Details: {type(error).__name__}: {error}"
+                ) from error
+            extraction["destinations"] = merge_destination_candidates(
+                extraction.get("destinations", []), recovered_candidates
+            )
+            extraction["destination_completeness_check"] = {
+                "performed": True,
+                "candidate_count_after_merge": len(extraction["destinations"]),
+            }
 
     # Explicit form values are the source of truth. Do not make the LLM
     # re-extract dates, budget, traveller counts or preferences from prose.
