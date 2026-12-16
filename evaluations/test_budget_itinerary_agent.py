@@ -407,9 +407,7 @@ def main():
 
     user_request = (
         "I want to visit Lucerne and Interlaken in Switzerland "
-        "for eight calendar days (seven nights), arriving on 10 September 2027 "
-        "and departing on 17 September 2027, with 17 September reserved "
-        "for the return journey, "
+        "for seven days, from 10 September 2027 to 17 September 2027, "
         "with a total group budget of 2 lakh rupees for two adults, "
         "zero children and zero infants. We prefer vegetarian food. "
         "For the journey between Lucerne and Interlaken, we would prefer "
@@ -780,9 +778,9 @@ if __name__ == "__main__":
         print("\nLIVE INTEGRATION NOT STARTED.")
         print("No Sarvam tokens or external research requests were used.")
         print("Run the offline checks instead:")
-        print("  python tools/test_traveller_pipeline_offline.py")
+        print('  python -m unittest discover -s evaluations -p "test_*.py" -v')
         print("\nOnly when all offline checks pass, run the live test once:")
-        print("  python tools/test_budget_itinerary_agent.py --live")
+        print("  python evaluations/test_budget_itinerary_agent.py --live")
         raise SystemExit(0)
 
     try:

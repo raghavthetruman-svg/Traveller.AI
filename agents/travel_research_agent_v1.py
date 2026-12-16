@@ -1,6 +1,6 @@
 
 """
-Traveller.AI - Travel Research Agent V2.3
+Traveller.AI - Travel Research Agent V2.6
 
 New in V1.5:\n- Captures HTTP status, content type and a short response preview for non-JSON Overpass replies.\n- Returns explicit partial/all-failed status so the workflow can stop safely.
 - Retries transient Overpass failures and falls back to alternative public endpoints.
@@ -31,6 +31,7 @@ import copy
 import hashlib
 import time
 import re
+import os
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -41,20 +42,49 @@ import httpx
 # API CONFIGURATION
 # ---------------------------------------------------------
 
-# Public Overpass endpoints are tried sequentially. Use these community
-# services responsibly; requests are never sent in parallel.
+# Hosted global Overpass provider. The API key is read only from the local
+# environment; it is never embedded in source code or printed in diagnostics.
+OVERPASS_CH_URL = "https://api.overpass.ch/v1/interpreter"
+OVERPASS_CH_API_KEY = os.getenv("OVERPASS_CH_API_KEY", "").strip()
+OVERPASS_CH_TIMEOUT_SECONDS = 15
+# Explicit opt-in keeps existing offline test runs on the established public
+# endpoint rotation. Enable only for controlled live research runs.
+OVERPASS_CH_ENABLED = os.getenv("OVERPASS_CH_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+# Public endpoints remain as sequential fallbacks. The Kumi and Private.coffee
+# URLs are aliases for the same service, so they are not treated as independent
+# capacity, but retaining both preserves compatibility with existing tests and
+# deployments while the authenticated global provider is attempted first.
 OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 ]
-OVERPASS_URL = OVERPASS_URLS[0]  # Backwards-compatible primary endpoint.
+OVERPASS_URL = OVERPASS_URLS[0]  # Backwards-compatible public primary endpoint.
 VALHALLA_URL = "https://valhalla1.openstreetmap.de/route"
 SWISS_TRANSPORT_API_URL = "https://transport.opendata.ch/v1/connections"
 
+# Set TRAVELLER_AI_CONTACT to a project-owned email or public contact URL once
+# one exists. Do not put a personal phone number or private contact detail here.
+TRAVELLER_AI_CONTACT = os.getenv("TRAVELLER_AI_CONTACT", "").strip()
+
+
+def _build_user_agent(version: str) -> str:
+    """Build an identifiable User-Agent, adding a project contact when configured."""
+    base = f"TravellerAI-Capstone/{version} (travel research prototype)"
+    if TRAVELLER_AI_CONTACT:
+        return f"{base}; contact: {TRAVELLER_AI_CONTACT}"
+    return base
+
+
 HEADERS = {
-    "User-Agent": "TravellerAI-Capstone/1.0"
+    "User-Agent": _build_user_agent("2.5"),
+    "Accept": "application/json"
 }
+
+# V2.4 provider policy: Wikimedia geosearch is enabled only when a legitimate
+# project-owned public contact detail is configured in TRAVELLER_AI_CONTACT.
+WIKIMEDIA_GEOSEARCH_ENABLED = bool(TRAVELLER_AI_CONTACT)
 
 # V2.3 reliability settings: bounded timeout and provider-wide circuit breaker.
 # Endpoints are contacted sequentially and the starting endpoint rotates
@@ -80,7 +110,7 @@ _OVERPASS_PROVIDER_COOLDOWN_REASON = ""
 WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
 WIKIDATA_TIMEOUT_SECONDS = 35
 WIKIDATA_MAX_RESULTS = 100
-WIKIDATA_USER_AGENT = "TravellerAI-Capstone/2.1 (travel research prototype)"
+WIKIDATA_USER_AGENT = _build_user_agent("2.5")
 
 
 # ---------------------------------------------------------
@@ -139,25 +169,52 @@ def request_overpass(query: str) -> dict:
 
     failures = []
     last_retry_after = None
-    endpoint_count = len(OVERPASS_URLS)
+    # The authenticated provider is explicitly opt-in. This preserves the
+    # established public endpoint rotation for offline/unit-test runs even
+    # when a local API key exists in .env. Enable it for controlled live runs
+    # with OVERPASS_CH_ENABLED=true. Requests remain sequential.
+    endpoint_configs = []
+    if OVERPASS_CH_ENABLED and OVERPASS_CH_API_KEY:
+        endpoint_configs.append((
+            OVERPASS_CH_URL,
+            {**HEADERS, "X-API-Key": OVERPASS_CH_API_KEY},
+            OVERPASS_CH_TIMEOUT_SECONDS,
+            "overpass.ch",
+        ))
+    endpoint_configs.extend(
+        (endpoint, HEADERS, OVERPASS_TIMEOUT_SECONDS, "public Overpass")
+        for endpoint in OVERPASS_URLS
+    )
+
+    endpoint_count = len(endpoint_configs)
     start_index = _OVERPASS_NEXT_ENDPOINT_INDEX % endpoint_count
     ordered_endpoints = [
-        OVERPASS_URLS[(start_index + offset) % endpoint_count]
+        endpoint_configs[(start_index + offset) % endpoint_count]
         for offset in range(endpoint_count)
     ]
 
-    for endpoint_index, endpoint in enumerate(ordered_endpoints):
+    for endpoint_index, (endpoint, request_headers, request_timeout, provider_name) in enumerate(ordered_endpoints):
         should_backoff = False
         try:
             response = httpx.post(
                 endpoint,
                 data={"data": query},
-                headers=HEADERS,
-                timeout=OVERPASS_TIMEOUT_SECONDS
+                headers=request_headers,
+                timeout=request_timeout
             )
             status_code = response.status_code
 
-            if status_code in OVERPASS_RETRYABLE_STATUS_CODES:
+            # Authentication/plan errors from the hosted provider should not
+            # prevent trying the public fallbacks. They are not transient, so
+            # move on immediately without waiting.
+            if status_code in {401, 403}:
+                failures.append(f"{provider_name} ({endpoint}): HTTP {status_code}")
+                print(
+                    f"{provider_name} rejected the request with HTTP {status_code}; "
+                    "trying the next configured provider."
+                )
+                should_backoff = False
+            elif status_code in OVERPASS_RETRYABLE_STATUS_CODES:
                 retry_after = response.headers.get("Retry-After")
                 if retry_after:
                     try:
@@ -174,9 +231,11 @@ def request_overpass(query: str) -> dict:
                 try:
                     response.raise_for_status()
                 except httpx.HTTPStatusError as error:
+                    response_excerpt = (response.text or "").strip().replace("\r", " ").replace("\n", " ")[:500]
                     raise RuntimeError(
                         "Overpass rejected the query with a non-retryable "
-                        f"HTTP status: {status_code}."
+                        f"HTTP status: {status_code}. Response: "
+                        f"{response_excerpt or 'No response body supplied.'}"
                     ) from error
 
                 try:
@@ -210,7 +269,9 @@ def request_overpass(query: str) -> dict:
                         should_backoff = True
                     else:
                         if endpoint_index > 0 or start_index > 0:
-                            print("Overpass endpoint rotation/fallback succeeded:", endpoint)
+                            print(f"{provider_name} rotation/fallback succeeded:", endpoint)
+                        elif provider_name == "overpass.ch":
+                            print("Authenticated global Overpass provider succeeded:", endpoint)
                         _OVERPASS_RESPONSE_CACHE[query_key] = {
                             "status": "success",
                             "data": copy.deepcopy(data),
@@ -222,13 +283,20 @@ def request_overpass(query: str) -> dict:
                                 key=lambda key: _OVERPASS_RESPONSE_CACHE[key]["expires_at"]
                             )
                             _OVERPASS_RESPONSE_CACHE.pop(oldest_key, None)
-                        _OVERPASS_NEXT_ENDPOINT_INDEX = (start_index + 1) % endpoint_count
+                        # Keep the authenticated hosted provider first after
+                        # a successful response. If a public fallback was needed,
+                        # rotate the next attempt to avoid repeatedly starting
+                        # with the provider that just failed.
+                        _OVERPASS_NEXT_ENDPOINT_INDEX = (
+                            0 if provider_name == "overpass.ch"
+                            else (start_index + 1) % endpoint_count
+                        )
                         return data
 
         except (httpx.TimeoutException, httpx.TransportError) as error:
             failures.append(f"{endpoint}: {type(error).__name__}: {error}")
             print(
-                f"Overpass network/timeout error at {endpoint}; "
+                f"{provider_name} network/timeout error at {endpoint}; "
                 "rotating to the next endpoint."
             )
             should_backoff = True
@@ -327,8 +395,23 @@ def discover_nearby_places_wikidata(
         },
         timeout=WIKIDATA_TIMEOUT_SECONDS
     )
-    response.raise_for_status()
-    payload = response.json()
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        response_excerpt = (response.text or "").strip().replace("\r", " ").replace("\n", " ")[:700]
+        raise RuntimeError(
+            f"Wikidata SPARQL returned HTTP {response.status_code}. "
+            f"Response: {response_excerpt or 'No response body supplied.'}"
+        ) from error
+    try:
+        payload = response.json()
+    except ValueError as error:
+        response_excerpt = (response.text or "").strip().replace("\r", " ").replace("\n", " ")[:700]
+        raise RuntimeError(
+            "Wikidata SPARQL returned a non-JSON response. "
+            f"Content-Type={response.headers.get('Content-Type', 'not provided')}; "
+            f"response={response_excerpt or 'empty response'}"
+        ) from error
     bindings = payload.get("results", {}).get("bindings", [])
     places = []
     seen = set()
@@ -406,6 +489,11 @@ WALKING_DISTANCE_PRACTICAL_KM = 3.0
 WALKING_TIME_PRACTICAL_MINUTES = 45
 
 MINIMUM_DRIVING_TIME_SAVING_MINUTES = 10
+
+# Conservative sanity checks for routing-provider output. These are not
+# recommended travel speeds; they detect obviously corrupt route estimates.
+WALKING_MAX_PLAUSIBLE_SPEED_KMH = 7.0
+DRIVING_MAX_PLAUSIBLE_SPEED_KMH = 180.0
 
 
 # ---------------------------------------------------------
@@ -641,10 +729,15 @@ def discover_nearby_places_wikimedia_geosearch(
 ) -> list:
     """Last-resort discovery from geotagged English Wikipedia pages.
 
-    These are candidates only: article coordinates do not prove that a page
-    describes a visitor attraction, nor do they establish access or opening.
-    The records remain visibly unverified for downstream planning.
+    Disabled until Traveller.AI has a legitimate project contact detail for
+    compliant automated identification. The function remains available for
+    future re-enablement after that contact is configured.
     """
+    if not WIKIMEDIA_GEOSEARCH_ENABLED:
+        raise RuntimeError(
+            "Wikimedia geosearch is disabled until TRAVELLER_AI_CONTACT is "
+            "configured with a project-owned public email address or contact URL."
+        )
     radius = max(100, min(int(radius_metres), 50000))
     response = httpx.get(
         "https://en.wikipedia.org/w/api.php",
@@ -659,7 +752,7 @@ def discover_nearby_places_wikimedia_geosearch(
             "format": "json",
         },
         headers={
-            "User-Agent": "TravellerAI-Capstone/2.2 (geographic travel research)",
+            "User-Agent": _build_user_agent("2.5"),
             "Accept": "application/json",
         },
         timeout=25,
@@ -717,19 +810,23 @@ def discover_nearby_places(
     explicitly unverified visitor access.
     """
     query = f"""
-    [out:json][timeout:40];
+    [out:json][timeout:25];
 
     (
       nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
       ["tourism"~"^(attraction|museum|viewpoint|gallery|artwork|zoo|aquarium|theme_park)$"];
 
       nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
       ["historic"~"^(castle|monument|memorial|archaeological_site)$"];
 
       nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
       ["natural"~"^(waterfall|peak|glacier|cave)$"];
 
       nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
       ["leisure"~"^(park|garden)$"];
     );
 
@@ -744,27 +841,33 @@ def discover_nearby_places(
             "OpenStreetMap discovery unavailable; attempting independent "
             "Wikidata fallback."
         )
-        wikidata_error = None
         try:
             return discover_nearby_places_wikidata(
                 latitude, longitude, radius_metres
             )
         except Exception as secondary_error:
-            wikidata_error = secondary_error
-            print("Wikidata SPARQL fallback failed; trying Wikimedia geosearch.")
-        try:
-            return discover_nearby_places_wikimedia_geosearch(
-                latitude, longitude, radius_metres
-            )
-        except Exception as tertiary_error:
+            print("Wikidata SPARQL fallback failed.")
+            if WIKIMEDIA_GEOSEARCH_ENABLED:
+                try:
+                    return discover_nearby_places_wikimedia_geosearch(
+                        latitude, longitude, radius_metres
+                    )
+                except Exception as tertiary_error:
+                    raise RuntimeError(
+                        "OpenStreetMap discovery failed, and the secondary Wikidata provider also failed; "
+                        "Wikimedia geosearch also returned no usable results. "
+                        "No destination research result was fabricated. "
+                        f"OSM error: {primary_error}. "
+                        f"Wikidata error: {type(secondary_error).__name__}: {secondary_error}. "
+                        f"Wikimedia error: {type(tertiary_error).__name__}: {tertiary_error}"
+                    ) from tertiary_error
             raise RuntimeError(
-                "The secondary Wikidata provider also failed; "
-                "Wikimedia geosearch discovery all failed. "
+                "OpenStreetMap discovery failed, and the secondary Wikidata provider also failed. "
+                "Wikimedia geosearch is intentionally disabled until a project contact is configured. "
                 "No destination research result was fabricated. "
                 f"OSM error: {primary_error}. "
-                f"Wikidata error: {type(wikidata_error).__name__}: {wikidata_error}. "
-                f"Wikimedia error: {type(tertiary_error).__name__}: {tertiary_error}"
-            ) from tertiary_error
+                f"Wikidata error: {type(secondary_error).__name__}: {secondary_error}"
+            ) from secondary_error
 
     elements = data.get("elements", [])
     places = []
@@ -795,6 +898,8 @@ def discover_nearby_places(
         places.append({
             "name": name,
             "category": get_place_category(tags),
+            "feature_profile": _place_feature_profile({"tags": tags}),
+            "feature_type": _place_feature_profile({"tags": tags})["label"],
             "accessibility": classify_accessibility(tags),
             "latitude": place_lat,
             "longitude": place_lon,
@@ -810,25 +915,30 @@ def discover_nearby_places(
             "OpenStreetMap returned no usable named attractions; "
             "checking the secondary Wikidata source."
         )
-        wikidata_error = None
         try:
             return discover_nearby_places_wikidata(
                 latitude, longitude, radius_metres
             )
         except Exception as secondary_error:
-            wikidata_error = secondary_error
-            print("Wikidata SPARQL fallback failed; trying Wikimedia geosearch.")
-        try:
-            return discover_nearby_places_wikimedia_geosearch(
-                latitude, longitude, radius_metres
-            )
-        except Exception as tertiary_error:
+            if WIKIMEDIA_GEOSEARCH_ENABLED:
+                try:
+                    return discover_nearby_places_wikimedia_geosearch(
+                        latitude, longitude, radius_metres
+                    )
+                except Exception as tertiary_error:
+                    raise RuntimeError(
+                        "OpenStreetMap returned no usable named attractions, and "
+                        "Wikidata and Wikimedia discovery failed. "
+                        f"Wikidata error: {type(secondary_error).__name__}: {secondary_error}. "
+                        f"Wikimedia error: {type(tertiary_error).__name__}: {tertiary_error}"
+                    ) from tertiary_error
             raise RuntimeError(
-                "OpenStreetMap returned no usable named attractions, and both "
-                "Wikidata SPARQL and Wikimedia geosearch failed. "
-                f"Wikidata error: {type(wikidata_error).__name__}: {wikidata_error}. "
-                f"Wikimedia error: {type(tertiary_error).__name__}: {tertiary_error}"
-            ) from tertiary_error
+                "OpenStreetMap returned no usable named attractions; "
+                "the secondary Wikidata provider also failed. "
+                "Wikimedia geosearch is intentionally disabled until a project "
+                "contact is configured. No destination research result was fabricated. "
+                f"Wikidata error: {type(secondary_error).__name__}: {secondary_error}"
+            ) from secondary_error
     return places
 
 
@@ -1084,50 +1194,108 @@ def get_travel_time_band(minutes: int) -> str:
 # MAIN TRAVEL RESEARCH AGENT
 # ---------------------------------------------------------
 
-def _place_selection_priority(place: dict) -> tuple:
-    """Rank discovered places by visitor usefulness before distance.
+def _place_feature_profile(place: dict) -> dict:
+    """Describe the OSM feature using its specific tags, not the broad UI category.
 
-    This corrects the previous nearest-eight-only selection, which could fill
-    the route-comparison budget with mountain peaks while missing museums,
-    historic landmarks and city attractions. The score uses only OSM tags and
-    measured straight-line distance; it does not claim current opening/access.
+    OSM's tourism=attraction tag is deliberately broad. Treating every such
+    record as equally important caused incidental features and generic POIs
+    to outrank established visitor destinations. This profile is a ranking
+    aid only: it does not assert popularity, opening hours, ticketing or access.
     """
     tags = place.get("tags") or {}
-    tourism = str(tags.get("tourism", "")).casefold()
-    historic = str(tags.get("historic", "")).casefold()
-    leisure = str(tags.get("leisure", "")).casefold()
-    natural = str(tags.get("natural", "")).casefold()
-    amenity = str(tags.get("amenity", "")).casefold()
+    value = lambda key: str(tags.get(key, "")).strip().casefold()
+    tourism = value("tourism")
+    historic = value("historic")
+    natural = value("natural")
+    leisure = value("leisure")
+    amenity = value("amenity")
+    attraction = value("attraction")
+    building = value("building")
+    man_made = value("man_made")
 
-    category = str(place.get("category", "")).casefold()
-
-    if tourism in {"museum", "attraction", "gallery", "zoo", "aquarium", "theme_park", "artwork"} or any(
-        token in category for token in ("museum", "gallery", "zoo", "aquarium", "theme park")
-    ):
-        relevance = 0
-    elif historic in {"castle", "monument", "memorial", "archaeological_site", "ruins", "city_gate", "fort"}:
-        relevance = 1
-    elif leisure in {"park", "garden"} or amenity in {"arts_centre", "theatre"}:
-        relevance = 2
-    elif tourism == "viewpoint":
-        relevance = 3
+    # Lower tier number means stronger visitor-oriented evidence.
+    if tourism == "museum":
+        tier, label = 0, "Museum"
+    elif tourism in {"gallery", "zoo", "aquarium", "theme_park"}:
+        tier, label = 1, tourism.replace("_", " ").title()
+    elif historic == "castle":
+        tier, label = 1, "Historic castle"
+    elif tourism == "attraction" and attraction not in {"statue", "wayside_shrine", "wayside_cross"}:
+        tier, label = 2, "Mapped visitor attraction"
+    elif historic in {"archaeological_site", "ruins", "fort", "city_gate"}:
+        tier, label = 2, "Historic site"
     elif natural in {"waterfall", "cave"}:
-        relevance = 4
+        tier, label = 2, "Natural attraction"
+    elif leisure in {"park", "garden"}:
+        tier, label = 3, "Park or garden"
+    elif amenity in {"arts_centre", "theatre"}:
+        tier, label = 3, "Arts and culture"
+    elif tourism == "viewpoint":
+        tier, label = 4, "Mapped viewpoint"
+    elif historic in {"monument", "memorial"} or tourism == "artwork" or attraction in {"statue", "wayside_shrine", "wayside_cross"}:
+        tier, label = 5, "Monument or public artwork"
     elif natural in {"peak", "glacier", "ridge", "cliff"}:
-        relevance = 8
+        tier, label = 8, "Natural feature; visitor suitability unverified"
     else:
-        relevance = 6
+        tier, label = 6, "Other mapped point of interest"
 
+    access = str(tags.get("access", "")).casefold()
+    foot = str(tags.get("foot", "")).casefold()
+    if access in {"no", "private"} and foot not in {"yes", "designated", "permissive"}:
+        access_flag = "explicitly_restricted"
+    elif foot in {"yes", "designated", "permissive"}:
+        access_flag = "pedestrian_access_tagged"
+    else:
+        access_flag = "unknown"
+
+    # Add a caution flag for records whose primary tag is a feature rather
+    # than a visitor facility. Keep them as research candidates, but rank low.
+    incidental = bool(
+        (building and tourism not in {"museum", "gallery", "attraction", "zoo", "aquarium", "theme_park"})
+        or (man_made and tourism not in {"museum", "gallery", "attraction", "zoo", "aquarium", "theme_park"})
+    )
+    return {
+        "tier": tier,
+        "label": label,
+        "access_evidence": access_flag,
+        "incidental_feature": incidental,
+        "tag_summary": {
+            key: tags[key] for key in ("tourism", "historic", "natural", "leisure", "amenity", "attraction", "building", "man_made")
+            if tags.get(key) not in (None, "")
+        },
+    }
+
+
+def _place_selection_priority(place: dict) -> tuple:
+    """Rank by visitor-oriented OSM evidence, then proximity and access clues.
+
+    A generic category such as 'Tourist attraction' is not sufficient evidence
+    to make every record a top recommendation. Specific OSM tags drive the
+    ranking; generic artwork/statues and incidental mapped features remain
+    available as lower-priority candidates rather than being silently erased.
+    """
+    profile = _place_feature_profile(place)
     access = place.get("accessibility") or {}
     mode = str(access.get("visitor_access_mode", "unknown")).casefold()
     access_priority = 0 if mode in {
         "pedestrian_access_tagged", "hiking_or_trail_indicated",
         "pedestrian_access_tagged_vehicle_restricted"
     } else 1
+    if profile["access_evidence"] == "explicitly_restricted":
+        access_priority = 3
+    elif profile["access_evidence"] == "pedestrian_access_tagged":
+        access_priority = 0
+
     distance = place.get("straight_line_distance_km")
     if not isinstance(distance, (int, float)):
         distance = float("inf")
-    return relevance, access_priority, distance, str(place.get("name", "")).casefold()
+    # A tagged building/man-made object without a visitor-oriented tourism
+    # feature is not discarded, but is moved behind genuine visitor facilities.
+    incidental_penalty = 1 if profile["incidental_feature"] else 0
+    return (
+        profile["tier"], incidental_penalty, access_priority,
+        distance, str(place.get("name", "")).casefold()
+    )
 
 
 def research_nearby_places(
@@ -1159,7 +1327,7 @@ def research_nearby_places(
         raise ValueError("max_places must be between 1 and 20.")
 
     print("\n" + "=" * 65)
-    print("TRAVELLER.AI - TRAVEL RESEARCH AGENT V2.1")
+    print("TRAVELLER.AI - TRAVEL RESEARCH AGENT V2.6")
     print("=" * 65)
 
     print("Base destination:", destination_name)
@@ -1256,7 +1424,7 @@ def research_nearby_places(
 
     result = {
         "agent": "Travel Research Agent",
-        "version": "2.2",
+        "version": "2.6",
         "destination": destination_name,
         "origin": {
             "latitude": latitude,
@@ -1315,6 +1483,49 @@ def research_nearby_places(
     return result
 
 
+
+
+# ---------------------------------------------------------
+# ROUTE PLAUSIBILITY VALIDATION
+# ---------------------------------------------------------
+
+def route_plausibility_issue(distance_km, duration_minutes, mode: str) -> Optional[str]:
+    """Return an explanation when a provider route is physically implausible.
+
+    This is a defensive sanity check for corrupt provider responses. The
+    thresholds are deliberately generous and are not travel-time promises.
+    """
+    if mode not in {"walking", "driving"}:
+        return f"Unsupported route mode for plausibility validation: {mode!r}."
+
+    if isinstance(distance_km, bool) or isinstance(duration_minutes, bool):
+        return "Route distance and duration must be numeric values."
+
+    try:
+        distance = float(distance_km)
+        duration = float(duration_minutes)
+    except (TypeError, ValueError):
+        return "Route distance and duration must be numeric values."
+
+    if not math.isfinite(distance) or not math.isfinite(duration):
+        return "Route distance and duration must be finite numbers."
+    if distance < 0:
+        return "Route distance cannot be negative."
+    if duration <= 0:
+        return "Route duration must be greater than zero minutes."
+
+    average_speed = distance / (duration / 60.0)
+    speed_limit = (
+        WALKING_MAX_PLAUSIBLE_SPEED_KMH
+        if mode == "walking"
+        else DRIVING_MAX_PLAUSIBLE_SPEED_KMH
+    )
+    if average_speed > speed_limit:
+        return (
+            f"{mode.title()} route average speed {average_speed:.1f} km/h is "
+            f"above the {speed_limit:.1f} km/h sanity limit."
+        )
+    return None
 
 
 # ---------------------------------------------------------
@@ -1476,6 +1687,15 @@ def calculate_sequential_itinerary_routes(
                         SUPPORTED_MODES[mode]
                     )
                     time.sleep(SECONDS_BETWEEN_ROUTE_REQUESTS)
+                    if route is not None:
+                        plausibility_issue = route_plausibility_issue(
+                            route.get("distance_km"),
+                            route.get("duration_minutes"),
+                            mode,
+                        )
+                        if plausibility_issue:
+                            reason = f"Route rejected by plausibility validation: {plausibility_issue}"
+                            route = None
                 except Exception as error:
                     route = None
                     reason = f"Routing provider error: {type(error).__name__}: {error}"
@@ -1765,7 +1985,7 @@ def research_multiple_destinations(
 
     final_result = {
         "agent": "Travel Research Agent",
-        "version": "2.2-ranked-multi-source-fallback",
+        "version": "2.4-ranked-multi-source-fallback",
         "research_mode": "independent_destination_research",
         "research_status": (
             "failed" if not destination_results

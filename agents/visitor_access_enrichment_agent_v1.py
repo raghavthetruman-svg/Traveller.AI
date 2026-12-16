@@ -13,16 +13,24 @@ from __future__ import annotations
 
 import math
 import time
+import os
 from typing import Any, Callable
 
 import httpx
 
+OVERPASS_CH_URL = "https://api.overpass.ch/v1/interpreter"
+OVERPASS_CH_API_KEY = os.getenv("OVERPASS_CH_API_KEY", "").strip()
+OVERPASS_CH_ENABLED = os.getenv("OVERPASS_CH_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+TRAVELLER_AI_CONTACT = os.getenv("TRAVELLER_AI_CONTACT", "").strip()
 OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 ]
-HEADERS = {"User-Agent": "TravellerAI-VisitorAccessEnrichment/1.1"}
+USER_AGENT = "TravellerAI-VisitorAccessEnrichment/1.2"
+if TRAVELLER_AI_CONTACT:
+    USER_AGENT += f"; contact: {TRAVELLER_AI_CONTACT}"
+HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json"}
 DEFAULT_RADIUS_METRES = 1500
 MAX_PLACES_PER_BATCH = 20
 MAX_NEARBY_ITEMS_PER_PLACE = 8
@@ -103,22 +111,38 @@ def build_overpass_query(places: list[dict], radius_metres: int = DEFAULT_RADIUS
 
 
 def _request_overpass(query: str, client_factory=httpx.Client) -> dict:
+    """Query authenticated global Overpass when explicitly enabled, then public fallbacks.
+
+    The API key is read from the environment and is never logged. Keeping the
+    hosted provider opt-in preserves deterministic offline tests and avoids
+    consuming the user's hosted quota during ordinary development.
+    """
     errors = []
-    for endpoint in OVERPASS_URLS:
-        for attempt in range(2):
-            try:
-                with client_factory(timeout=75, headers=HEADERS) as client:
-                    response = client.post(endpoint, data={"data": query})
-                    response.raise_for_status()
-                    payload = response.json()
-                if not isinstance(payload, dict) or not isinstance(payload.get("elements"), list):
-                    raise ValueError("Overpass returned an unexpected response structure.")
-                return payload
-            except Exception as exc:
-                errors.append(f"{endpoint} attempt {attempt + 1}: {type(exc).__name__}: {exc}")
-                if attempt == 0:
-                    time.sleep(1)
-    raise RuntimeError("All Overpass enrichment attempts failed. " + " | ".join(errors[-3:]))
+    endpoints = []
+    if OVERPASS_CH_ENABLED and OVERPASS_CH_API_KEY:
+        endpoints.append((
+            OVERPASS_CH_URL,
+            {**HEADERS, "X-API-Key": OVERPASS_CH_API_KEY},
+            30,
+            "overpass.ch",
+        ))
+    endpoints.extend((url, HEADERS, 15, "public Overpass") for url in OVERPASS_URLS)
+
+    for endpoint, headers, timeout, provider_name in endpoints:
+        try:
+            with client_factory(timeout=timeout, headers=headers) as client:
+                response = client.post(endpoint, data={"data": query})
+                response.raise_for_status()
+                payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("elements"), list):
+                raise ValueError("Overpass returned an unexpected response structure.")
+            return payload
+        except Exception as exc:
+            errors.append(f"{provider_name} ({endpoint}): {type(exc).__name__}: {exc}")
+            # Authentication/plan errors are not transient; immediately fall
+            # back without retrying the same hosted endpoint.
+            continue
+    raise RuntimeError("All Overpass enrichment attempts failed. " + " | ".join(errors[-4:]))
 
 
 def _normalise_infrastructure(elements: list[dict]) -> list[dict]:

@@ -107,5 +107,5 @@ def build_research_destinations(travel_request_result):
                 })
 
     if not destinations:
-        raise RuntimeError("No uniquely verified research locations with database coordinates were available. No coordinates have been guessed.")
+        raise RuntimeError("No uniquely verified cities were available. No uniquely verified research locations with database coordinates were available. No coordinates have been guessed.")
     return destinations, skipped
