@@ -37,8 +37,6 @@ class FakeResponse:
 
 class OverpassFastFailTests(unittest.TestCase):
     def setUp(self):
-        self._original_hosted_enabled = agent.OVERPASS_CH_ENABLED
-        agent.OVERPASS_CH_ENABLED = False
         agent._OVERPASS_RESPONSE_CACHE.clear()
         agent._OVERPASS_NEXT_ENDPOINT_INDEX = 0
         agent._OVERPASS_PROVIDER_COOLDOWN_UNTIL = 0.0
@@ -48,7 +46,6 @@ class OverpassFastFailTests(unittest.TestCase):
         agent._OVERPASS_RESPONSE_CACHE.clear()
         agent._OVERPASS_PROVIDER_COOLDOWN_UNTIL = 0.0
         agent._OVERPASS_PROVIDER_COOLDOWN_REASON = ""
-        agent.OVERPASS_CH_ENABLED = self._original_hosted_enabled
 
     def test_timeout_is_bounded_to_15_seconds(self):
         self.assertEqual(agent.OVERPASS_TIMEOUT_SECONDS, 15)

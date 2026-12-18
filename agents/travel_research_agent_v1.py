@@ -1,6 +1,6 @@
 
 """
-Traveller.AI - Travel Research Agent V2.6
+Traveller.AI - Travel Research Agent V2.8
 
 New in V1.5:\n- Captures HTTP status, content type and a short response preview for non-JSON Overpass replies.\n- Returns explicit partial/all-failed status so the workflow can stop safely.
 - Retries transient Overpass failures and falls back to alternative public endpoints.
@@ -78,7 +78,7 @@ def _build_user_agent(version: str) -> str:
 
 
 HEADERS = {
-    "User-Agent": _build_user_agent("2.5"),
+    "User-Agent": _build_user_agent("2.8"),
     "Accept": "application/json"
 }
 
@@ -110,7 +110,7 @@ _OVERPASS_PROVIDER_COOLDOWN_REASON = ""
 WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
 WIKIDATA_TIMEOUT_SECONDS = 35
 WIKIDATA_MAX_RESULTS = 100
-WIKIDATA_USER_AGENT = _build_user_agent("2.5")
+WIKIDATA_USER_AGENT = _build_user_agent("2.8")
 
 
 # ---------------------------------------------------------
@@ -337,7 +337,7 @@ def _wikidata_category(type_label: str) -> str:
     label = (type_label or "").casefold()
     if any(word in label for word in ("museum", "gallery")):
         return "Museum / gallery"
-    if any(word in label for word in ("castle", "monument", "memorial", "archaeological", "historic site", "landmark")):
+    if any(word in label for word in ("castle", "palace", "monument", "memorial", "archaeological", "historic site", "landmark", "fortification", "monastery", "church", "cathedral")):
         return "Historic landmark"
     if any(word in label for word in ("park", "garden")):
         return "Park / garden"
@@ -385,7 +385,7 @@ def discover_nearby_places_wikidata(
     as an exhaustive local POI inventory.
     """
     radius_km = max(0.1, min(float(radius_metres) / 1000.0, 50.0))
-    query = f"""\nPREFIX bd: <http://www.bigdata.com/rdf#>\nPREFIX geo: <http://www.opengis.net/ont/geosparql#>\nPREFIX wikibase: <http://wikiba.se/ontology#>\nPREFIX wd: <http://www.wikidata.org/entity/>\nPREFIX wdt: <http://www.wikidata.org/prop/direct/>\nSELECT DISTINCT ?item ?itemLabel ?location ?typeLabel ?distance WHERE {{\n  SERVICE wikibase:around {{\n    ?item wdt:P625 ?location .\n    bd:serviceParam wikibase:center "Point({longitude} {latitude})"^^geo:wktLiteral .\n    bd:serviceParam wikibase:radius "{radius_km}" .\n    bd:serviceParam wikibase:distance ?distance .\n  }}\n  VALUES ?type {{ wd:Q33506 wd:Q570116 wd:Q23413 wd:Q4989906 wd:Q22698 wd:Q207694 wd:Q1007870 wd:Q43501 wd:Q2281788 wd:Q34038 wd:Q35509 wd:Q839954 wd:Q5003624 wd:Q1329623 wd:Q1200957 wd:Q39816 wd:Q8502 }}\n  ?item wdt:P31/wdt:P279* ?type .\n  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}\n}}\nORDER BY ?distance\nLIMIT {WIKIDATA_MAX_RESULTS}\n"""
+    query = f"""\nPREFIX bd: <http://www.bigdata.com/rdf#>\nPREFIX geo: <http://www.opengis.net/ont/geosparql#>\nPREFIX wikibase: <http://wikiba.se/ontology#>\nPREFIX wd: <http://www.wikidata.org/entity/>\nPREFIX wdt: <http://www.wikidata.org/prop/direct/>\nPREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\nSELECT DISTINCT ?item ?itemLabel ?location ?typeLabel ?distance WHERE {{\n  SERVICE wikibase:around {{\n    ?item wdt:P625 ?location .\n    bd:serviceParam wikibase:center "Point({longitude} {latitude})"^^geo:wktLiteral .\n    bd:serviceParam wikibase:radius "{radius_km}" .\n    bd:serviceParam wikibase:distance ?distance .\n  }}\n  VALUES ?type {{ wd:Q33506 wd:Q570116 wd:Q23413 wd:Q4989906 wd:Q22698 wd:Q207694 wd:Q1007870 wd:Q43501 wd:Q2281788 wd:Q34038 wd:Q35509 wd:Q839954 wd:Q5003624 wd:Q1329623 wd:Q1200957 wd:Q39816 wd:Q8502 }}\n  ?item wdt:P31/wdt:P279* ?type .\n  ?item wdt:P31 ?instanceType .\n  ?instanceType rdfs:label ?typeLabel .\n  FILTER(LANG(?typeLabel) = "en")\n  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}\n}}\nORDER BY ?distance\nLIMIT {WIKIDATA_MAX_RESULTS}\n"""
     response = httpx.get(
         WIKIDATA_SPARQL_URL,
         params={"query": query, "format": "json"},
@@ -413,8 +413,7 @@ def discover_nearby_places_wikidata(
             f"response={response_excerpt or 'empty response'}"
         ) from error
     bindings = payload.get("results", {}).get("bindings", [])
-    places = []
-    seen = set()
+    places_by_identity = {}
 
     for binding in bindings:
         name = (binding.get("itemLabel", {}).get("value") or "").strip()
@@ -422,7 +421,9 @@ def discover_nearby_places_wikidata(
         type_label = binding.get("typeLabel", {}).get("value", "")
         item_uri = binding.get("item", {}).get("value", "")
         match = re.search(r"Point\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)", point)
-        if not name or not match:
+        # Wikidata occasionally returns the entity identifier as its label.
+        # Never expose raw Q-IDs as attraction names in a travel shortlist.
+        if not name or re.fullmatch(r"Q\d+", name, flags=re.IGNORECASE) or not match:
             continue
         try:
             place_lon = float(match.group(1))
@@ -431,12 +432,9 @@ def discover_nearby_places_wikidata(
             continue
         if not (-90 <= place_lat <= 90 and -180 <= place_lon <= 180):
             continue
-        key = (name.casefold(), round(place_lat, 5), round(place_lon, 5))
-        if key in seen:
-            continue
-        seen.add(key)
         qid = item_uri.rsplit("/", 1)[-1] if item_uri else None
-        places.append({
+        identity = qid or (name.casefold(), round(place_lat, 5), round(place_lon, 5))
+        candidate = {
             "name": name,
             "category": _wikidata_category(type_label),
             "accessibility": _wikidata_accessibility(type_label),
@@ -450,8 +448,12 @@ def discover_nearby_places_wikidata(
             "wikidata_uri": item_uri or None,
             "source_type_label": type_label,
             "source_distance_km": float(binding.get("distance", {}).get("value", 0) or 0)
-        })
+        }
+        existing = places_by_identity.get(identity)
+        if existing is None or _wikidata_selection_priority(candidate) < _wikidata_selection_priority(existing):
+            places_by_identity[identity] = candidate
 
+    places = list(places_by_identity.values())
     if not places:
         raise RuntimeError(
             "Wikidata fallback returned no usable nearby attraction records. "
@@ -469,6 +471,9 @@ DEFAULT_SEARCH_RADIUS_METRES = 25000
 MAX_SEARCH_RADIUS_METRES = 50000
 
 MAX_POIS_TO_ROUTE = 8
+# Discovery should be wider than the shortlist so relevant attractions are not
+# lost to an arbitrary 40-record Overpass response ceiling.
+MAX_DISCOVERY_CANDIDATES = 200
 
 SECONDS_BETWEEN_ROUTE_REQUESTS = 1.1
 
@@ -752,7 +757,7 @@ def discover_nearby_places_wikimedia_geosearch(
             "format": "json",
         },
         headers={
-            "User-Agent": _build_user_agent("2.5"),
+            "User-Agent": _build_user_agent("2.8"),
             "Accept": "application/json",
         },
         timeout=25,
@@ -819,18 +824,33 @@ def discover_nearby_places(
 
       nwr(around:{radius_metres},{latitude},{longitude})
       [~"^name(:en)?$"~"."]
-      ["historic"~"^(castle|monument|memorial|archaeological_site)$"];
+      ["historic"~"^(castle|monument|memorial|archaeological_site|bridge|fort|ruins)$"];
+
+      /* Named lakes and other mapped water features are useful destination
+         candidates, but their visitor suitability is assessed separately. */
+      nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
+      ["natural"~"^(water|lake|waterfall|peak|glacier|cave|beach|hot_spring)$"];
 
       nwr(around:{radius_metres},{latitude},{longitude})
       [~"^name(:en)?$"~"."]
-      ["natural"~"^(waterfall|peak|glacier|cave)$"];
+      ["water"="lake"];
+
+      /* Some significant bridges are mapped as man_made rather than historic. */
+      nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
+      ["man_made"="bridge"];
+
+      nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
+      ["amenity"="place_of_worship"];
 
       nwr(around:{radius_metres},{latitude},{longitude})
       [~"^name(:en)?$"~"."]
       ["leisure"~"^(park|garden)$"];
     );
 
-    out center {MAX_POIS_TO_ROUTE * 5};
+    out center {MAX_DISCOVERY_CANDIDATES};
     """
 
     print("\nSearching OpenStreetMap for nearby places...")
@@ -1212,6 +1232,7 @@ def _place_feature_profile(place: dict) -> dict:
     attraction = value("attraction")
     building = value("building")
     man_made = value("man_made")
+    religion = value("religion")
 
     # Lower tier number means stronger visitor-oriented evidence.
     if tourism == "museum":
@@ -1220,11 +1241,21 @@ def _place_feature_profile(place: dict) -> dict:
         tier, label = 1, tourism.replace("_", " ").title()
     elif historic == "castle":
         tier, label = 1, "Historic castle"
+    elif amenity == "place_of_worship" or building in {
+        "temple", "church", "cathedral", "mosque", "synagogue", "shrine"
+    } or historic == "wayside_shrine":
+        tier, label = 2, "Religious site"
+    elif natural == "beach":
+        tier, label = 2, "Beach"
+    elif natural in {"water", "lake"} and (value("water") in {"lake", "reservoir"} or natural == "lake"):
+        tier, label = 3, "Lake or water attraction"
+    elif historic == "bridge" or man_made == "bridge":
+        tier, label = 4, "Named bridge or landmark"
     elif tourism == "attraction" and attraction not in {"statue", "wayside_shrine", "wayside_cross"}:
         tier, label = 2, "Mapped visitor attraction"
     elif historic in {"archaeological_site", "ruins", "fort", "city_gate"}:
         tier, label = 2, "Historic site"
-    elif natural in {"waterfall", "cave"}:
+    elif natural in {"waterfall", "cave", "hot_spring"}:
         tier, label = 2, "Natural attraction"
     elif leisure in {"park", "garden"}:
         tier, label = 3, "Park or garden"
@@ -1260,10 +1291,49 @@ def _place_feature_profile(place: dict) -> dict:
         "access_evidence": access_flag,
         "incidental_feature": incidental,
         "tag_summary": {
-            key: tags[key] for key in ("tourism", "historic", "natural", "leisure", "amenity", "attraction", "building", "man_made")
+            key: tags[key] for key in ("tourism", "historic", "natural", "leisure", "amenity", "attraction", "building", "man_made", "religion")
             if tags.get(key) not in (None, "")
         },
     }
+
+
+def _wikidata_selection_priority(place: dict) -> tuple:
+    """Rank Wikidata fallback records by their direct instance type.
+
+    Wikidata fallback records have no OSM tags, so OSM feature-profile ranking
+    cannot distinguish a museum from a fountain. This ranking uses the direct
+    Wikidata instance-of label returned by the SPARQL query. It is a relevance
+    heuristic, not a popularity or opening-status claim.
+    """
+    label = str(place.get("source_type_label") or "").casefold().replace("_", " ")
+    category = str(place.get("category") or "").casefold()
+    name = str(place.get("name") or "").casefold()
+
+    if any(term in label for term in ("museum", "art museum", "history museum", "science museum")):
+        tier = 0
+    elif any(term in label for term in ("art gallery", "castle", "palace", "zoo", "aquarium", "theme park")):
+        tier = 1
+    elif any(term in label for term in ("archaeological site", "monastery", "church", "cathedral", "fortification", "historic site", "national park", "botanical garden")):
+        tier = 2
+    elif any(term in label for term in ("park", "garden", "waterfall", "glacier", "cave", "lake", "mountain", "viewpoint")):
+        tier = 3
+    elif any(term in label for term in ("monument", "memorial", "landmark", "bridge")):
+        tier = 4
+    elif any(term in label for term in ("fountain", "statue", "sculpture", "column", "street light", "street furniture")):
+        tier = 7
+    elif category in {"museum / gallery", "family attraction"}:
+        tier = 1
+    elif category == "natural attraction":
+        tier = 3
+    else:
+        tier = 6
+
+    distance = place.get("source_distance_km", float("inf"))
+    try:
+        distance = float(distance)
+    except (TypeError, ValueError):
+        distance = float("inf")
+    return (tier, distance, name, str(place.get("wikidata_id") or ""))
 
 
 def _place_selection_priority(place: dict) -> tuple:
@@ -1274,6 +1344,9 @@ def _place_selection_priority(place: dict) -> tuple:
     ranking; generic artwork/statues and incidental mapped features remain
     available as lower-priority candidates rather than being silently erased.
     """
+    if str(place.get("data_source", "")).casefold() == "wikidata":
+        return _wikidata_selection_priority(place)
+
     profile = _place_feature_profile(place)
     access = place.get("accessibility") or {}
     mode = str(access.get("visitor_access_mode", "unknown")).casefold()
@@ -1296,6 +1369,86 @@ def _place_selection_priority(place: dict) -> tuple:
         profile["tier"], incidental_penalty, access_priority,
         distance, str(place.get("name", "")).casefold()
     )
+
+
+def _place_selection_category(place: dict) -> str:
+    """Return a broad visitor-interest group for shortlist diversity.
+
+    This is deliberately separate from relevance ranking: it prevents a
+    shortlist of eight from being filled by near-identical POIs while keeping
+    every candidate eligible.
+    """
+    if str(place.get("data_source", "")).casefold() == "wikidata":
+        label = str(place.get("source_type_label") or "").casefold()
+        if any(x in label for x in ("museum", "gallery", "theatre", "arts")):
+            return "culture"
+        if any(x in label for x in ("church", "temple", "mosque", "monastery", "cathedral", "historic", "castle", "fort", "archaeological")):
+            return "heritage"
+        if any(x in label for x in ("beach", "waterfall", "glacier", "lake", "mountain", "cave", "national park", "natural")):
+            return "nature"
+        if any(x in label for x in ("zoo", "aquarium", "theme park", "amusement")):
+            return "family"
+        if any(x in label for x in ("garden", "park")):
+            return "outdoors"
+        if "viewpoint" in label or "observation" in label:
+            return "viewpoint"
+        return "other"
+
+    profile = _place_feature_profile(place)
+    label = str(profile.get("label", "")).casefold()
+    tags = place.get("tags") or {}
+    if label in {"museum", "gallery", "arts and culture"}:
+        return "culture"
+    if label in {"religious site", "historic castle", "historic site", "named bridge or landmark", "monument or public artwork"}:
+        return "heritage"
+    if label in {"beach", "natural attraction", "lake or water attraction"}:
+        return "nature"
+    if tags.get("natural") in {"peak", "glacier", "ridge", "cliff"} and tags.get("tourism") == "attraction":
+        return "nature"
+    # A named peak/glacier without visitor-facility evidence must not consume
+    # the shortlist's one-per-nature slot merely because it is a natural feature.
+    if label == "natural feature; visitor suitability unverified":
+        return "other"
+    if label in {"zoo", "aquarium", "theme park"} or tags.get("tourism") in {"zoo", "aquarium", "theme_park"}:
+        return "family"
+    if label == "park or garden":
+        return "outdoors"
+    if label == "mapped viewpoint":
+        return "viewpoint"
+    return "other"
+
+
+def _select_diverse_places(places: list, max_places: int) -> list:
+    """Select a relevance-ranked shortlist with one-per-category first pass.
+
+    Candidates must already be sorted by _place_selection_priority. The
+    first pass takes the best candidate from each available category; the
+    second pass fills remaining slots in original relevance order.
+    """
+    if max_places <= 0 or not places:
+        return []
+    selected = []
+    selected_ids = set()
+    seen_categories = set()
+    for place in places:
+        category = _place_selection_category(place)
+        if category in seen_categories:
+            continue
+        selected.append(place)
+        selected_ids.add(id(place))
+        seen_categories.add(category)
+        if len(selected) >= max_places:
+            return selected
+    for place in places:
+        if id(place) in selected_ids:
+            continue
+        selected.append(place)
+        if len(selected) >= max_places:
+            break
+    # Keep the final order explainable and consistent with the relevance
+    # score, not the order in which diversity buckets were encountered.
+    selected.sort(key=_place_selection_priority)
+    return selected
 
 
 def research_nearby_places(
@@ -1327,7 +1480,7 @@ def research_nearby_places(
         raise ValueError("max_places must be between 1 and 20.")
 
     print("\n" + "=" * 65)
-    print("TRAVELLER.AI - TRAVEL RESEARCH AGENT V2.6")
+    print("TRAVELLER.AI - TRAVEL RESEARCH AGENT V2.8")
     print("=" * 65)
 
     print("Base destination:", destination_name)
@@ -1356,7 +1509,7 @@ def research_nearby_places(
     # consequently nearby peaks could crowd out museums and city attractions.
     # Distance and explicit access evidence remain tie-breakers inside the rank.
     places.sort(key=_place_selection_priority)
-    selected_places = places[:max_places]
+    selected_places = _select_diverse_places(places, max_places)
 
     researched_places = []
 
@@ -1424,7 +1577,7 @@ def research_nearby_places(
 
     result = {
         "agent": "Travel Research Agent",
-        "version": "2.6",
+        "version": "2.8",
         "destination": destination_name,
         "origin": {
             "latitude": latitude,
@@ -1985,7 +2138,7 @@ def research_multiple_destinations(
 
     final_result = {
         "agent": "Travel Research Agent",
-        "version": "2.4-ranked-multi-source-fallback",
+        "version": "2.8-expanded-discovery",
         "research_mode": "independent_destination_research",
         "research_status": (
             "failed" if not destination_results

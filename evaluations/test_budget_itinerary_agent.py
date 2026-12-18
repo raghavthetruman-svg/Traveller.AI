@@ -1,6 +1,6 @@
 
 """
-Traveller.AI - Three-Agent + Visitor Enrichment Integration Test V2.1
+Traveller.AI - Three-Agent + Visitor Enrichment Integration Test V2.3
 
 Workflow:
 1. Travel Request Agent verifies destinations.
@@ -407,7 +407,7 @@ def main():
 
     user_request = (
         "I want to visit Lucerne and Interlaken in Switzerland "
-        "for seven days, from 10 September 2027 to 17 September 2027, "
+        "for eight calendar days (seven nights), from 10 September 2027 to 17 September 2027, "
         "with a total group budget of 2 lakh rupees for two adults, "
         "zero children and zero infants. We prefer vegetarian food. "
         "For the journey between Lucerne and Interlaken, we would prefer "
@@ -417,7 +417,7 @@ def main():
     print("\n" + "=" * 72)
     print(
         "TRAVELLER.AI - THREE-AGENT + ENRICHMENT "
-        "INTEGRATION TEST V2.1"
+        "INTEGRATION TEST V2.3"
     )
     print("=" * 72)
 
@@ -427,14 +427,67 @@ def main():
 
     print("\n[1/3] Running Travel Request Agent...")
 
+    # This runner is a controlled integration fixture. The trip details below
+    # are explicit test inputs, so Sarvam should not be asked to reinterpret
+    # dates, duration, budget, traveller counts or preferences on each run.
+    # Destination extraction remains live and is still validated by GeoNames.
+    trip_details_override = {
+        "duration_days": 8,
+        "travel_month": "September",
+        "travel_year": 2027,
+        "start_date": "2027-09-10",
+        "end_date": "2027-09-17",
+        "origin_city": None,
+        "departure_time": "08:00",
+        "departure_time_flexibility_minutes": 60,
+        "budget": {
+            "amount": 200000,
+            "currency": "INR",
+            "basis": "total"
+        },
+        "travellers": {
+            "adults": 2,
+            "children": 0,
+            "infants": 0
+        },
+        "preferences": {
+            "dietary": ["vegetarian"],
+            "accommodation": None,
+            "travel_style": None,
+            "other": []
+        }
+    }
+
     travel_request_result = analyse_travel_request(
-        user_request
+        user_request,
+        trip_details_override=trip_details_override
     )
 
     print(
         "\nTravel Request Agent status:",
         travel_request_result.get("status")
     )
+
+    print("\nExtracted destination candidates:")
+    print(json.dumps(
+        travel_request_result.get("extracted_destinations", []),
+        indent=4,
+        ensure_ascii=False
+    ))
+
+    print("\nVerified country details:")
+    print(json.dumps(
+        travel_request_result.get("verified_countries", []),
+        indent=4,
+        ensure_ascii=False
+    ))
+
+    print("\nVerified city details:")
+    print(json.dumps(
+        travel_request_result.get("verified_cities", []),
+        indent=4,
+        ensure_ascii=False
+    ))
 
     print(
         "Verified countries:",
@@ -665,6 +718,16 @@ def main():
         "Places with nearby mapped infrastructure:",
         enrichment_summary.get("nearby_features_found", 0)
     )
+    print(
+        "Enrichment batches:",
+        f"{enrichment_summary.get('batches_succeeded', 0)}/"
+        f"{enrichment_summary.get('batches_attempted', 0)} succeeded"
+    )
+    error_samples = enrichment_summary.get("error_samples", []) or []
+    if error_samples:
+        print("Enrichment error details:")
+        for error_detail in error_samples:
+            print("  -", error_detail)
     print(
         "Important: nearby features are research leads, not proof of visitor access."
     )

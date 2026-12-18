@@ -287,6 +287,7 @@ def enrich_research_result(
         "batches_attempted": batches_attempted,
         "batches_succeeded": batches_succeeded,
         "batch_size_limit": MAX_PLACES_PER_BATCH,
-        "note": "Nearby infrastructure is not proof of a usable visitor route or public access. A partial status means one or more independent lookup batches failed; successful research and batches were retained."
+        "error_samples": list(dict.fromkeys(failed_place_ids.values()))[:5],
+        "note": "Nearby infrastructure is not proof of a usable visitor route or public access. A partial status means one or more independent lookup batches failed; successful research and batches were retained. Error samples identify provider failures; they do not imply that visitor access is unavailable."
     }
     return output

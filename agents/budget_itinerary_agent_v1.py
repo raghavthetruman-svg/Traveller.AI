@@ -276,12 +276,21 @@ def suggest_visit_duration(place):
     historic = str(tags.get("historic", "")).casefold()
     leisure = str(tags.get("leisure", "")).casefold()
     natural = str(tags.get("natural", "")).casefold()
+    amenity = str(tags.get("amenity", "")).casefold()
+    building = str(tags.get("building", "")).casefold()
+    historic = str(tags.get("historic", "")).casefold()
     category = str(place.get("category", "")).casefold()
 
     if natural in {"peak", "glacier", "ridge", "cliff"} or any(
         word in category for word in ("mountain", "hiking", "peak", "summit")
     ):
         return None
+    if natural == "beach":
+        return 90
+    if amenity == "place_of_worship" or building in {
+        "temple", "church", "cathedral", "mosque", "synagogue", "shrine"
+    } or historic == "wayside_shrine":
+        return 45
     if tourism in {"museum"} or "museum" in category:
         return 90
     if tourism in {"gallery"} or "gallery" in category:
@@ -325,6 +334,8 @@ def prepare_research_places(research_result):
         prepared_places.append({
             "name": place.get("name"),
             "category": place.get("category"),
+            "feature_profile": place.get("feature_profile"),
+            "feature_type": place.get("feature_type"),
             "research_destination": place.get(
                 "research_destination_name",
                 place.get("research_destination")

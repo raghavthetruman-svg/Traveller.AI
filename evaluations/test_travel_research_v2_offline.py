@@ -53,10 +53,6 @@ class FakeResponse:
 
 class TravelResearchV2OfflineTests(unittest.TestCase):
     def setUp(self):
-        # These tests exercise the public endpoint rotation only. Keep the
-        # optional hosted provider disabled even when the project .env enables it.
-        self._original_hosted_enabled = research_agent.OVERPASS_CH_ENABLED
-        research_agent.OVERPASS_CH_ENABLED = False
         research_agent._OVERPASS_RESPONSE_CACHE.clear()
         research_agent._OVERPASS_PROVIDER_COOLDOWN_UNTIL = 0.0
         research_agent._OVERPASS_PROVIDER_COOLDOWN_REASON = ""
@@ -67,7 +63,6 @@ class TravelResearchV2OfflineTests(unittest.TestCase):
         research_agent._OVERPASS_PROVIDER_COOLDOWN_UNTIL = 0.0
         research_agent._OVERPASS_PROVIDER_COOLDOWN_REASON = ""
         research_agent._OVERPASS_NEXT_ENDPOINT_INDEX = 0
-        research_agent.OVERPASS_CH_ENABLED = self._original_hosted_enabled
 
     def test_rotates_to_next_endpoint_after_retryable_http_error(self):
         success = FakeResponse(payload={"elements": [{"id": 1}]})
