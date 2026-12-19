@@ -29,6 +29,15 @@ sys.modules[spec.name] = research_agent
 spec.loader.exec_module(research_agent)
 
 
+def configured_endpoint_urls():
+    """Return the endpoint order used by the current local configuration."""
+    endpoints = []
+    if research_agent.OVERPASS_CH_ENABLED and research_agent.OVERPASS_CH_API_KEY:
+        endpoints.append(research_agent.OVERPASS_CH_URL)
+    endpoints.extend(research_agent.OVERPASS_URLS)
+    return endpoints
+
+
 class FakeResponse:
     def __init__(self, status_code=200, payload=None, text="", headers=None):
         self.status_code = status_code
@@ -75,8 +84,9 @@ class TravelResearchV2OfflineTests(unittest.TestCase):
 
         self.assertEqual(result, {"elements": [{"id": 1}]})
         self.assertEqual(mocked_post.call_count, 2)
-        self.assertEqual(mocked_post.call_args_list[0].args[0], research_agent.OVERPASS_URLS[0])
-        self.assertEqual(mocked_post.call_args_list[1].args[0], research_agent.OVERPASS_URLS[1])
+        expected_endpoints = configured_endpoint_urls()
+        self.assertEqual(mocked_post.call_args_list[0].args[0], expected_endpoints[0])
+        self.assertEqual(mocked_post.call_args_list[1].args[0], expected_endpoints[1])
 
     def test_rotates_after_html_response_without_retrying_same_endpoint(self):
         html_response = FakeResponse(
@@ -93,8 +103,9 @@ class TravelResearchV2OfflineTests(unittest.TestCase):
 
         self.assertEqual(result, {"elements": []})
         self.assertEqual(mocked_post.call_count, 2)
-        self.assertEqual(mocked_post.call_args_list[0].args[0], research_agent.OVERPASS_URLS[0])
-        self.assertEqual(mocked_post.call_args_list[1].args[0], research_agent.OVERPASS_URLS[1])
+        expected_endpoints = configured_endpoint_urls()
+        self.assertEqual(mocked_post.call_args_list[0].args[0], expected_endpoints[0])
+        self.assertEqual(mocked_post.call_args_list[1].args[0], expected_endpoints[1])
 
     def test_successful_response_is_cached(self):
         response = FakeResponse(payload={"elements": [{"id": 10}]})
@@ -116,19 +127,22 @@ class TravelResearchV2OfflineTests(unittest.TestCase):
         self.assertEqual(mocked_post.call_count, 1)
 
     def test_all_endpoint_failures_activate_cooldown(self):
-        failures = [FakeResponse(status_code=502) for _ in research_agent.OVERPASS_URLS]
+        failures = [
+            FakeResponse(status_code=502)
+            for _ in configured_endpoint_urls()
+        ]
         with patch.object(
             research_agent.httpx, "post", side_effect=failures
         ) as mocked_post:
             with self.assertRaisesRegex(RuntimeError, "Retry cooldown"):
                 research_agent.request_overpass("[out:json];node(30);out;")
 
-            self.assertEqual(mocked_post.call_count, len(research_agent.OVERPASS_URLS))
+            self.assertEqual(mocked_post.call_count, len(configured_endpoint_urls()))
 
             with self.assertRaisesRegex(RuntimeError, "recently failed"):
                 research_agent.request_overpass("[out:json];node(30);out;")
 
-        self.assertEqual(mocked_post.call_count, len(research_agent.OVERPASS_URLS))
+        self.assertEqual(mocked_post.call_count, len(configured_endpoint_urls()))
 
     def test_multi_destination_research_preserves_success_and_reports_failure(self):
         def fake_research_nearby_places(destination_name, latitude, longitude,

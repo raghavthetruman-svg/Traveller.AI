@@ -168,15 +168,25 @@ class TravellerWorkflowOfflineTests(unittest.TestCase):
         self.assertNotIn("research", harness.events)
         self.assertNotIn("planner", harness.events)
 
-    def test_country_only_request_asks_for_city_without_guessing(self):
-        harness = WorkflowHarness(preparation_error=RuntimeError(
-            "No uniquely verified cities with coordinates were available for destination research."
-        ))
-        result = self.run_with_harness(harness, "Plan a week in Switzerland")
+    def test_destination_preparation_failure_returns_clarification(self):
+        error_message = (
+            "No uniquely verified cities with coordinates were available "
+            "for destination research."
+        )
+        harness = WorkflowHarness(
+            preparation_error=RuntimeError(error_message)
+        )
+        result = self.run_with_harness(
+            harness, "Plan a week in Switzerland"
+        )
         self.assertEqual(result["status"], "needs_clarification")
-        self.assertIn("verified research locations", result["clarifications_required"][0])
-        self.assertIn("country or region", result["clarifications_required"][0])
+        self.assertTrue(result["clarifications_required"])
+        self.assertIn(
+            error_message,
+            result["clarifications_required"][0]
+        )
         self.assertNotIn("research", harness.events)
+        self.assertNotIn("planner", harness.events)
 
     def test_skipped_destination_stops_instead_of_planning_partial_trip(self):
         harness = WorkflowHarness(skipped=[{"destination": "Interlaken",

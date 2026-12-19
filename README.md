@@ -14,20 +14,38 @@ Traveller.AI is a Streamlit application that turns a natural-language travel req
 
 ## Architecture
 
-The application is coordinated by a single workflow:
+The Streamlit application invokes the LangGraph workflow:
 
 ```text
 Streamlit UI
     |
     v
-orchestration/traveller_workflow.py
+orchestration/traveller_workflow_langgraph.py
     |
-    +-- Travel Request Agent
-    +-- Destination validation
+    +-- Travel Request Agent / destination validation
+    +-- Research destination preparation
     +-- Travel Research Agent
     +-- Visitor Access Enrichment Agent
-    +-- Budget and Itinerary Agent
+    +-- Budget and Itinerary Planner
+    +-- Route and itinerary validation
 ```
+
+The original `orchestration/traveller_workflow.py` remains available as a
+compatibility/reference module used by shared helper functions and tests.
+
+### MVP regional planning scope
+
+- A regional or country-only request expands to no more than two verified
+  research hubs.
+- GeoNames populated-place records are ordered by population. Population is
+  only a provisional proxy for an established hub, not a verified tourism
+  popularity ranking.
+- Explicitly selected city destinations are preserved; more than two explicit
+  city bases require the traveller to narrow the request rather than having
+  requested cities silently omitted.
+- No regional centroid or coordinates are invented.
+- Advanced theme-weighted base scoring, full regional route optimisation and
+  duration-based 3-to-6+ base planning are deferred to a later iteration.
 
 Key directories:
 

@@ -259,7 +259,7 @@ def _prepare_destinations(state: TravellerWorkflowState):
             "status": "needs_clarification",
             "stage": "destination_preparation",
             "clarifications_required": [
-                "The destination was recognised, but the current research pipeline needs at least one specific city among the verified research locations, with database coordinates. For a country or region, please specify a specific, verified city or ensure the GeoNames administrative-region and populated-place datasets are imported. No regional centre or coordinates have been invented."
+                str(error) or "The destination was recognised, but no suitable verified research base with database coordinates could be identified. Please check the destination data or select a more specific destination. No regional centre or coordinates have been invented."
             ],
             "preparation_error": str(error),
         })

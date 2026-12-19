@@ -21,6 +21,15 @@ sys.modules[spec.name] = agent
 spec.loader.exec_module(agent)
 
 
+def configured_endpoint_urls():
+    """Return the endpoint order used by the current local configuration."""
+    endpoints = []
+    if agent.OVERPASS_CH_ENABLED and agent.OVERPASS_CH_API_KEY:
+        endpoints.append(agent.OVERPASS_CH_URL)
+    endpoints.extend(agent.OVERPASS_URLS)
+    return endpoints
+
+
 class FakeResponse:
     def __init__(self, status_code=200, payload=None):
         self.status_code = status_code
@@ -61,17 +70,17 @@ class OverpassFastFailTests(unittest.TestCase):
         self.assertEqual(post.call_args_list[1].kwargs["timeout"], 15)
 
     def test_all_endpoint_failures_trigger_provider_wide_cooldown(self):
-        failures = [FakeResponse(502) for _ in agent.OVERPASS_URLS]
+        failures = [FakeResponse(502) for _ in configured_endpoint_urls()]
         with patch.object(agent.httpx, "post", side_effect=failures) as post, \
              patch.object(agent.time, "sleep"):
             with self.assertRaisesRegex(RuntimeError, "Retry cooldown"):
                 agent.request_overpass("[out:json];node(100);out;")
-            self.assertEqual(post.call_count, len(agent.OVERPASS_URLS))
+            self.assertEqual(post.call_count, len(configured_endpoint_urls()))
             # Different query: provider-wide cooldown must prevent another
             # complete round of requests to the same unavailable services.
             with self.assertRaisesRegex(RuntimeError, "provider-wide cooldown"):
                 agent.request_overpass("[out:json];node(200);out;")
-        self.assertEqual(post.call_count, len(agent.OVERPASS_URLS))
+        self.assertEqual(post.call_count, len(configured_endpoint_urls()))
 
     def test_successful_cache_remains_available_during_provider_cooldown(self):
         query = "[out:json];node(300);out;"

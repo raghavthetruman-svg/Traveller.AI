@@ -1,8 +1,12 @@
 """Build research inputs from uniquely verified geographic records.
 
-No coordinates are fabricated. Country and region expansion use verified
-GeoNames populated places as research hubs; they are not exhaustive coverage.
+MVP policy: use no more than two overnight research bases. Country and
+region hubs are selected from GeoNames populated places ordered by population;
+population is a provisional hub proxy, not a tourism-popularity measure.
+No coordinates are fabricated.
 """
+
+MAX_MVP_RESEARCH_BASES = 2
 
 def _destination_key(item):
     geoname_id = item.get("geoname_id")
@@ -66,20 +70,33 @@ def build_research_destinations(travel_request_result):
             "geoname_id": match.get("geoname_id"), "destination_scope": "city",
         })
 
-    if verified_regions:
+    if len(destinations) > MAX_MVP_RESEARCH_BASES:
+        raise RuntimeError(
+            "The MVP currently supports a maximum of two explicitly selected city bases. "
+            "Please narrow the request to two cities or fewer."
+        )
+
+    if verified_regions and len(destinations) < MAX_MVP_RESEARCH_BASES:
         from tools.destination_resolver import search_region_hubs
         for region in verified_regions:
+            if len(destinations) >= MAX_MVP_RESEARCH_BASES:
+                break
             matches = region.get("matches", []) or []
             if region.get("status") != "identified" or len(matches) != 1:
                 skipped.append({"destination": region.get("requested_name"), "reason": "Administrative region was not uniquely verified."})
                 continue
             match = matches[0]
             code, admin1 = match.get("country_code"), match.get("admin1_code")
-            hubs = search_region_hubs(admin1, code, limit=12, min_population=10000)
+            hubs = search_region_hubs(
+                admin1, code, limit=MAX_MVP_RESEARCH_BASES - len(destinations),
+                min_population=10000
+            )
             if not hubs:
                 skipped.append({"destination": region.get("requested_name"), "reason": "Region verified, but no populated research hubs with verified coordinates were found."})
                 continue
             for hub in hubs:
+                if len(destinations) >= MAX_MVP_RESEARCH_BASES:
+                    break
                 if hub.get("latitude") is None or hub.get("longitude") is None:
                     continue
                 _append_unique(destinations, {
@@ -93,11 +110,18 @@ def build_research_destinations(travel_request_result):
     if not destinations and not verified_cities and not verified_regions and country_records:
         from tools.destination_resolver import search_country_hubs
         for code, country in country_records.items():
-            hubs = search_country_hubs(code, limit=8, min_population=50000)
+            if len(destinations) >= MAX_MVP_RESEARCH_BASES:
+                break
+            hubs = search_country_hubs(
+                code, limit=MAX_MVP_RESEARCH_BASES - len(destinations),
+                min_population=50000
+            )
             if not hubs:
                 skipped.append({"destination": country.get("country_name") or code, "reason": "Country verified, but no populated research hubs with verified coordinates were found."})
                 continue
             for hub in hubs:
+                if len(destinations) >= MAX_MVP_RESEARCH_BASES:
+                    break
                 if hub.get("latitude") is None or hub.get("longitude") is None:
                     continue
                 _append_unique(destinations, {
