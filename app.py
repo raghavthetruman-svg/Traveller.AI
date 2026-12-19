@@ -806,7 +806,7 @@ with st.container(border=True):
             }
 
             try:
-                from orchestration.traveller_workflow import run_travel_workflow
+                from orchestration.traveller_workflow_langgraph import run_travel_workflow
 
                 with st.status("Traveller.AI is planning your journey...", expanded=True) as status_box:
                     def update_progress(message):

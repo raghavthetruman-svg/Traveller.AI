@@ -1,0 +1,511 @@
+"""
+Traveller.AI LangGraph orchestration (parallel implementation).
+
+The original traveller_workflow.py remains unchanged as a fallback/reference.
+This graph separates request analysis, destination preparation, research,
+visitor-access enrichment, itinerary planning, and route validation into nodes.
+"""
+
+from __future__ import annotations
+
+import copy
+import inspect
+import time
+from typing import Any, Callable, Optional, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from orchestration.traveller_workflow import (
+    _check_destination_integrity,
+    _notify,
+    _retry_failed_destinations,
+)
+
+
+class TravellerWorkflowState(TypedDict, total=False):
+    user_request: str
+    progress_callback: Optional[Callable[[str], None]]
+    expected_destination: Optional[str]
+    origin_city: Optional[str]
+    selected_themes: list[str]
+    selected_destination: Optional[dict]
+    trip_details_override: Optional[dict]
+    result: dict
+    request_result: dict
+    destinations: list[dict]
+    skipped: list[dict]
+    research_result: dict
+    plan_result: dict
+    next_step: str
+
+
+def _call_with_supported_kwargs(function, *args, **kwargs):
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return function(*args, **kwargs)
+    parameters = signature.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        supported = kwargs
+    else:
+        supported = {
+            key: value for key, value in kwargs.items()
+            if key in parameters and parameters[key].kind in {
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            }
+        }
+    return function(*args, **supported)
+
+
+def _stage(state: TravellerWorkflowState, name: str, message: str) -> dict:
+    result = copy.deepcopy(state.get("result") or {})
+    result["stage"] = name
+    result.setdefault("messages", []).append(message)
+    _notify(state.get("progress_callback"), message)
+    return {"result": result}
+
+
+def _fail(state: TravellerWorkflowState, error: Exception) -> dict:
+    result = copy.deepcopy(state.get("result") or {})
+    result.update({
+        "status": "failed",
+        "error": f"{type(error).__name__}: {error}",
+        "failed_stage": result.get("stage"),
+    })
+    result.setdefault("errors", []).append(result["error"])
+    _notify(state.get("progress_callback"), f"Workflow stopped: {result['error']}")
+    return {"result": result, "next_step": "end"}
+
+
+def _safe_node(function):
+    def wrapped(state: TravellerWorkflowState):
+        try:
+            return function(state)
+        except Exception as error:
+            return _fail(state, error)
+    wrapped.__name__ = function.__name__
+    return wrapped
+
+
+def _initialise(state: TravellerWorkflowState):
+    request = state.get("user_request")
+    if not isinstance(request, str) or not request.strip():
+        return {
+            "result": {
+                "status": "failed",
+                "stage": "input_validation",
+                "error": "Please enter a travel request.",
+                "messages": [],
+            },
+            "next_step": "end",
+        }
+    themes = [str(x).strip() for x in (state.get("selected_themes") or []) if str(x).strip()]
+    return {
+        "result": {
+            "status": "running",
+            "selected_themes": themes,
+            "theme_mode": "balanced" if not themes else "personalised",
+            "stage": "initialising",
+            "messages": [],
+            "errors": [],
+            "travel_request_result": None,
+            "research_result": None,
+            "plan_result": None,
+            "research_destinations": [],
+            "skipped_destinations": [],
+        },
+        "selected_themes": themes,
+        "next_step": "request",
+    }
+
+
+@_safe_node
+def _analyse_request(state: TravellerWorkflowState):
+    updates = _stage(
+        state, "travel_request",
+        "Understanding your travel request and verifying destinations."
+    )
+    from agents.travel_request_agent_v1 import analyse_travel_request
+
+    request_result = _call_with_supported_kwargs(
+        analyse_travel_request,
+        state["user_request"],
+        trip_details_override=state.get("trip_details_override"),
+        selected_destination=state.get("selected_destination"),
+    )
+    if not isinstance(request_result, dict):
+        raise TypeError(
+            "Travel Request Agent must return a dictionary; received "
+            f"{type(request_result).__name__}."
+        )
+
+    override = state.get("trip_details_override")
+    if isinstance(override, dict):
+        details = request_result.get("trip_details")
+        merged = dict(details) if isinstance(details, dict) else {}
+        merged.update(copy.deepcopy(override))
+        request_result["trip_details"] = merged
+
+    selected_destination = state.get("selected_destination")
+    if selected_destination:
+        selected = dict(selected_destination)
+        entity_type = selected.get("entity_type")
+        selected_name = str(selected.get("name") or "").strip()
+        country_code = selected.get("country_code")
+        country_name = selected.get("country_name")
+        if not selected_name or entity_type not in {"city", "region", "country"}:
+            result = updates["result"]
+            result.update({
+                "status": "needs_clarification",
+                "stage": "destination_selection",
+                "clarifications_required": [
+                    "Please select a verified country, city or administrative region from the destination suggestions."
+                ],
+            })
+            return {"result": result, "next_step": "end"}
+
+        request_result["extracted_destinations"] = [{
+            "name": selected_name,
+            "entity_type": entity_type,
+            "country_context": country_name if entity_type != "country" else None,
+        }]
+        request_result["verified_countries"] = []
+        request_result["verified_cities"] = []
+        request_result["verified_regions"] = []
+        request_result["verified_country_contexts"] = ([{
+            "country_code": country_code,
+            "country_name": country_name or selected_name,
+        }] if country_code else [])
+        request_result["unsupported_destinations"] = []
+        request_result["status"] = "identified"
+        if entity_type == "country":
+            request_result["verified_countries"] = [{
+                "requested_name": selected_name,
+                "country_name": country_name or selected_name,
+                "status": "identified",
+                "matches": [selected],
+            }]
+        elif entity_type == "city":
+            request_result["verified_cities"] = [{
+                "requested_name": selected_name,
+                "country_name": country_name,
+                "country_code": country_code,
+                "status": "identified",
+                "matches": [selected],
+            }]
+        else:
+            request_result["verified_regions"] = [{
+                "requested_name": selected_name,
+                "country_context": country_name,
+                "status": "identified",
+                "count": 1,
+                "matches": [selected],
+            }]
+        request_result["summary"] = {
+            **(request_result.get("summary") or {}),
+            "countries_found": len(request_result["verified_countries"]),
+            "cities_found": len(request_result["verified_cities"]),
+            "regions_found": len(request_result["verified_regions"]),
+            "unsupported_entities": 0,
+        }
+
+    result = updates["result"]
+    result["travel_request_result"] = request_result
+    expected = state.get("expected_destination")
+    if expected:
+        questions = _check_destination_integrity(
+            request_result, expected_destination=expected,
+            origin_city=state.get("origin_city")
+        )
+        if questions:
+            result.update({
+                "status": "needs_clarification",
+                "stage": "destination_integrity",
+                "clarifications_required": questions,
+            })
+            return {"result": result, "request_result": request_result, "next_step": "end"}
+
+    origin = state.get("origin_city")
+    if origin:
+        request_result.setdefault("trip_details", {})["origin_city"] = origin.strip()
+    if request_result.get("request_completeness") == "needs_clarification":
+        result.update({
+            "status": "needs_clarification",
+            "stage": "travel_request",
+            "clarifications_required": request_result.get("clarifications_required", []),
+        })
+        return {"result": result, "request_result": request_result, "next_step": "end"}
+    if request_result.get("status") not in {"identified", "partially_identified"}:
+        raise RuntimeError(
+            "The destination could not be verified. Please check the destination name "
+            "or provide its city and country."
+        )
+    return {"result": result, "request_result": request_result, "next_step": "destination"}
+
+
+@_safe_node
+def _prepare_destinations(state: TravellerWorkflowState):
+    updates = _stage(
+        state, "destination_preparation",
+        "Preparing research locations from verified geographic records."
+    )
+    from tools.research_destination_builder import build_research_destinations
+    try:
+        destinations, skipped = build_research_destinations(state["request_result"])
+    except RuntimeError as error:
+        result = updates["result"]
+        result.update({
+            "status": "needs_clarification",
+            "stage": "destination_preparation",
+            "clarifications_required": [
+                "The destination was recognised, but the current research pipeline needs at least one specific city among the verified research locations, with database coordinates. For a country or region, please specify a specific, verified city or ensure the GeoNames administrative-region and populated-place datasets are imported. No regional centre or coordinates have been invented."
+            ],
+            "preparation_error": str(error),
+        })
+        return {"result": result, "next_step": "end"}
+    result = updates["result"]
+    result["research_destinations"] = destinations
+    result["skipped_destinations"] = skipped
+    if skipped:
+        names = [item.get("destination") or "Unknown destination" for item in skipped]
+        result.update({
+            "status": "needs_clarification",
+            "stage": "destination_preparation",
+            "clarifications_required": [
+                "Some requested destinations could not be uniquely verified with coordinates: "
+                + ", ".join(names)
+                + ". Please clarify them before planning. The workflow will not silently omit requested destinations."
+            ],
+        })
+        return {"result": result, "destinations": destinations, "skipped": skipped, "next_step": "end"}
+    return {"result": result, "destinations": destinations, "skipped": skipped, "next_step": "research"}
+
+
+@_safe_node
+def _research_destinations(state: TravellerWorkflowState):
+    destinations = state.get("destinations") or []
+    updates = _stage(
+        state, "travel_research",
+        f"Researching {len(destinations)} verified destination(s)."
+    )
+    from agents.travel_research_agent_v1 import research_multiple_destinations
+    initial = research_multiple_destinations(
+        destinations=destinations,
+        search_radius_metres=25000,
+        max_places_per_destination=8,
+    )
+    # Retry remains a dedicated, observable graph stage while retaining the
+    # established cooldown, merge, and first-pass-success preservation logic.
+    retry_updates = _stage(
+        {**state, "result": updates["result"]},
+        "research_retry",
+        "Checking research coverage and retrying failed destinations when possible."
+    )
+    research_result = _retry_failed_destinations(
+        initial, destinations, callback=state.get("progress_callback")
+    )
+    result = retry_updates["result"]
+    result["research_result"] = research_result
+    if research_result.get("research_status") != "completed":
+        failures = research_result.get("failed_destinations", []) or []
+        names = [
+            item.get("display_name") or item.get("name") or "Unknown destination"
+            for item in failures
+        ]
+        result.update({
+            "status": "failed",
+            "stage": "travel_research",
+            "error": (
+                "Research could not be completed for every requested city. "
+                "The itinerary was not generated."
+            ),
+            "research_failures": names,
+        })
+        return {"result": result, "research_result": research_result, "next_step": "end"}
+    return {"result": result, "research_result": research_result, "next_step": "enrichment"}
+
+
+@_safe_node
+def _enrich_access(state: TravellerWorkflowState):
+    updates = _stage(
+        state, "visitor_access_enrichment",
+        "Checking nearby visitor infrastructure and access evidence."
+    )
+    from agents.visitor_access_enrichment_agent_v1 import enrich_research_result
+    research_result = state["research_result"]
+    try:
+        research_result = enrich_research_result(
+            research_result=research_result, radius_metres=1500
+        )
+    except Exception as error:
+        research_result = copy.deepcopy(research_result)
+        research_result["visitor_access_enrichment"] = {
+            "status": "failed",
+            "warning": "Nearby infrastructure enrichment failed; visitor access remains unverified.",
+            "error": f"{type(error).__name__}: {error}",
+        }
+    result = updates["result"]
+    result["research_result"] = research_result
+    return {"result": result, "research_result": research_result, "next_step": "planning"}
+
+
+@_safe_node
+def _create_itinerary(state: TravellerWorkflowState):
+    updates = _stage(
+        state, "budget_itinerary_planner",
+        "Creating a budget-aware, day-by-day itinerary."
+    )
+    from agents.budget_itinerary_agent_v1 import create_travel_plan
+    kwargs = {}
+    if state.get("selected_themes"):
+        kwargs["selected_themes"] = state["selected_themes"]
+    plan = create_travel_plan(
+        travel_request_result=state["request_result"],
+        research_result=state["research_result"],
+        **kwargs,
+    )
+    result = updates["result"]
+    return {"result": result, "plan_result": plan, "next_step": "routing"}
+
+
+@_safe_node
+def _route_and_validate(state: TravellerWorkflowState):
+    result = copy.deepcopy(state.get("result") or {})
+    plan = state["plan_result"]
+    research = state["research_result"]
+    request = state["request_result"]
+    from agents.budget_itinerary_agent_v1 import (
+        apply_pre_route_safety_adjustments,
+        validate_route_aware_itinerary,
+    )
+    from agents.travel_research_agent_v1 import (
+        calculate_sequential_itinerary_routes,
+        calculate_intercity_transfers,
+    )
+
+    result["stage"] = "itinerary_safety"
+    result.setdefault("messages", []).append("Applying itinerary safety and visitor-access checks.")
+    _notify(state.get("progress_callback"), result["messages"][-1])
+    plan = apply_pre_route_safety_adjustments(plan)
+
+    result["stage"] = "sequential_routing"
+    result["messages"].append("Calculating routes between the selected itinerary stops.")
+    _notify(state.get("progress_callback"), result["messages"][-1])
+    try:
+        plan = calculate_sequential_itinerary_routes(
+            plan_result=plan, research_result=research
+        )
+    except Exception as error:
+        plan.setdefault("planning_warnings", []).append(
+            "Sequential routing could not be completed: "
+            f"{type(error).__name__}: {error}"
+        )
+
+    result["stage"] = "intercity_transfers"
+    result["messages"].append("Checking transfers between destination cities.")
+    _notify(state.get("progress_callback"), result["messages"][-1])
+    try:
+        plan = calculate_intercity_transfers(
+            plan_result=plan, research_result=research,
+            travel_request_result=request,
+        )
+    except Exception as error:
+        plan.setdefault("planning_warnings", []).append(
+            "Intercity transfer comparison could not be completed: "
+            f"{type(error).__name__}: {error}"
+        )
+
+    result["stage"] = "route_validation"
+    result["messages"].append("Reviewing route burden and itinerary consistency.")
+    _notify(state.get("progress_callback"), result["messages"][-1])
+    plan = validate_route_aware_itinerary(
+        plan,
+        max_daily_travel_minutes=180,
+        max_daily_driving_minutes=150,
+        departure_time_known=bool(
+            (plan.get("trip_details", {}) or {}).get("return_departure_time")
+        ),
+    )
+    result.update({
+        "status": "completed",
+        "stage": "completed",
+        "plan_result": plan,
+        "research_result": research,
+        "travel_request_result": request,
+    })
+    result["messages"].append("Your Traveller.AI itinerary is ready.")
+    _notify(state.get("progress_callback"), result["messages"][-1])
+    return {"result": result, "plan_result": plan, "next_step": "end"}
+
+
+def _route_after_node(state: TravellerWorkflowState):
+    return state.get("next_step", "end")
+
+
+def build_traveller_workflow_graph():
+    """Build and compile the multi-stage Traveller.AI StateGraph."""
+    graph = StateGraph(TravellerWorkflowState)
+    graph.add_node("initialise", _initialise)
+    graph.add_node("analyse_request", _analyse_request)
+    graph.add_node("prepare_destinations", _prepare_destinations)
+    graph.add_node("research_destinations", _research_destinations)
+    graph.add_node("enrich_access", _enrich_access)
+    graph.add_node("create_itinerary", _create_itinerary)
+    graph.add_node("route_and_validate", _route_and_validate)
+
+    graph.add_edge(START, "initialise")
+    graph.add_conditional_edges("initialise", _route_after_node, {
+        "request": "analyse_request", "end": END,
+    })
+    graph.add_conditional_edges("analyse_request", _route_after_node, {
+        "destination": "prepare_destinations", "end": END,
+    })
+    graph.add_conditional_edges("prepare_destinations", _route_after_node, {
+        "research": "research_destinations", "end": END,
+    })
+    graph.add_conditional_edges("research_destinations", _route_after_node, {
+        "enrichment": "enrich_access", "end": END,
+    })
+    graph.add_edge("enrich_access", "create_itinerary")
+    # A planner exception is captured by _safe_node and marks next_step=end.
+    # Do not enter routing/validation unless planning actually succeeded.
+    graph.add_conditional_edges("create_itinerary", _route_after_node, {
+        "routing": "route_and_validate", "end": END,
+    })
+    graph.add_edge("route_and_validate", END)
+    return graph.compile()
+
+
+_TRAVELLER_GRAPH = None
+
+
+def run_travel_workflow(
+    user_request: str,
+    progress_callback: Optional[Callable[[str], None]] = None,
+    expected_destination: Optional[str] = None,
+    origin_city: Optional[str] = None,
+    selected_themes: Optional[list[str]] = None,
+    selected_destination: Optional[dict] = None,
+    trip_details_override: Optional[dict] = None,
+) -> dict:
+    """Run the LangGraph workflow using the legacy public function contract."""
+    global _TRAVELLER_GRAPH
+    if _TRAVELLER_GRAPH is None:
+        _TRAVELLER_GRAPH = build_traveller_workflow_graph()
+    initial_state: TravellerWorkflowState = {
+        "user_request": user_request,
+        "progress_callback": progress_callback,
+        "expected_destination": expected_destination,
+        "origin_city": origin_city,
+        "selected_themes": selected_themes or [],
+        "selected_destination": selected_destination,
+        "trip_details_override": trip_details_override,
+    }
+    final_state = _TRAVELLER_GRAPH.invoke(initial_state)
+    return final_state.get("result", {
+        "status": "failed",
+        "stage": "workflow",
+        "error": "LangGraph completed without returning a workflow result.",
+        "messages": [],
+    })
