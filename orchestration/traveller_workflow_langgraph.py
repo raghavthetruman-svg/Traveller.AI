@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import inspect
+import json
 import time
 from typing import Any, Callable, Optional, TypedDict
 
@@ -30,6 +31,7 @@ class TravellerWorkflowState(TypedDict, total=False):
     selected_themes: list[str]
     selected_destination: Optional[dict]
     trip_details_override: Optional[dict]
+    use_mcp: bool
     result: dict
     request_result: dict
     destinations: list[dict]
@@ -289,12 +291,27 @@ def _research_destinations(state: TravellerWorkflowState):
         state, "travel_research",
         f"Researching {len(destinations)} verified destination(s)."
     )
-    from agents.travel_research_agent_v1 import research_multiple_destinations
-    initial = research_multiple_destinations(
-        destinations=destinations,
-        search_radius_metres=25000,
-        max_places_per_destination=8,
-    )
+    if state.get("use_mcp", False):
+        # MCP delegates to the existing multi-destination agent and preserves
+        # its established grouped result structure and destination metadata.
+        from mcp_server.client import call_mcp_tool
+        initial = call_mcp_tool(
+            "travel_research_multiple",
+            {
+                "destinations_json": json.dumps(destinations, ensure_ascii=False),
+                "search_radius_metres": 25000,
+                "max_places_per_destination": 8,
+            },
+        )
+    else:
+        # Direct adapter remains available for deterministic offline tests and
+        # local troubleshooting. The Streamlit application enables MCP.
+        from agents.travel_research_agent_v1 import research_multiple_destinations
+        initial = research_multiple_destinations(
+            destinations=destinations,
+            search_radius_metres=25000,
+            max_places_per_destination=8,
+        )
     # Retry remains a dedicated, observable graph stage while retaining the
     # established cooldown, merge, and first-pass-success preservation logic.
     retry_updates = _stage(
@@ -332,12 +349,22 @@ def _enrich_access(state: TravellerWorkflowState):
         state, "visitor_access_enrichment",
         "Checking nearby visitor infrastructure and access evidence."
     )
-    from agents.visitor_access_enrichment_agent_v1 import enrich_research_result
     research_result = state["research_result"]
     try:
-        research_result = enrich_research_result(
-            research_result=research_result, radius_metres=1500
-        )
+        if state.get("use_mcp", False):
+            from mcp_server.client import call_mcp_tool
+            research_result = call_mcp_tool(
+                "visitor_access_enrichment",
+                {
+                    "research_result_json": json.dumps(research_result, ensure_ascii=False),
+                    "radius_metres": 1500,
+                },
+            )
+        else:
+            from agents.visitor_access_enrichment_agent_v1 import enrich_research_result
+            research_result = enrich_research_result(
+                research_result=research_result, radius_metres=1500
+            )
     except Exception as error:
         research_result = copy.deepcopy(research_result)
         research_result["visitor_access_enrichment"] = {
@@ -488,6 +515,7 @@ def run_travel_workflow(
     selected_themes: Optional[list[str]] = None,
     selected_destination: Optional[dict] = None,
     trip_details_override: Optional[dict] = None,
+    use_mcp: bool = False,
 ) -> dict:
     """Run the LangGraph workflow using the legacy public function contract."""
     global _TRAVELLER_GRAPH
@@ -501,6 +529,7 @@ def run_travel_workflow(
         "selected_themes": selected_themes or [],
         "selected_destination": selected_destination,
         "trip_details_override": trip_details_override,
+        "use_mcp": bool(use_mcp),
     }
     final_state = _TRAVELLER_GRAPH.invoke(initial_state)
     return final_state.get("result", {

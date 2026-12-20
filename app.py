@@ -873,6 +873,7 @@ with st.container(border=True):
                             else None
                         ),
                         trip_details_override=trip_details_override,
+                        use_mcp=True,
                     )
 
                     if workflow_result.get("status") == "completed":
