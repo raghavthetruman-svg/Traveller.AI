@@ -30,8 +30,10 @@ def _decode_tool_result(result: Any) -> dict[str, Any]:
                 if isinstance(decoded, dict):
                     payload = decoded
                     break
+
     if payload is None:
         raise MCPToolError("MCP tool returned no JSON object.")
+
     if getattr(result, "is_error", False) or payload.get("status") == "error":
         raise MCPToolError(
             f"{payload.get('error_type', 'MCPToolError')}: "
@@ -52,18 +54,32 @@ async def call_mcp_tool_async(tool_name: str, arguments: dict[str, Any]) -> dict
         args=["-m", "mcp_server.server"],
         env=None,
     )
+
+    response: Any = None
+    missing_tool_message: str | None = None
+
+    # Do not raise MCPToolError while inside stdio_client/ClientSession. Their
+    # AnyIO task groups can wrap exceptions raised during context cleanup in an
+    # ExceptionGroup. Save the result, let both contexts close normally, then
+    # decode/raise the tool error outside the contexts.
     async with stdio_client(server) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:
             await session.initialize()
             available = await session.list_tools()
             names = {tool.name for tool in available.tools}
             if tool_name not in names:
-                raise MCPToolError(
+                missing_tool_message = (
                     f"MCP server does not expose '{tool_name}'. Available tools: "
                     + ", ".join(sorted(names))
                 )
-            response = await session.call_tool(tool_name, arguments=arguments)
-            return _decode_tool_result(response)
+            else:
+                response = await session.call_tool(tool_name, arguments=arguments)
+
+    if missing_tool_message is not None:
+        raise MCPToolError(missing_tool_message)
+    if response is None:
+        raise MCPToolError("MCP server returned no response.")
+    return _decode_tool_result(response)
 
 
 def call_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -73,9 +89,9 @@ def call_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     except RuntimeError:
         return asyncio.run(call_mcp_tool_async(tool_name, arguments))
 
-    # Streamlit normally calls this workflow synchronously. This fallback also
-    # supports callers that already own an event loop without nesting asyncio.run.
+    # Support callers that already own an event loop without nesting asyncio.run.
     import threading
+
     outcome: dict[str, Any] = {}
     failure: list[BaseException] = []
 
