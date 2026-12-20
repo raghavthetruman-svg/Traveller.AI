@@ -16,10 +16,19 @@ import sys
 from contextlib import redirect_stdout
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from dotenv import load_dotenv
 from mcp.server import MCPServer
+
+
+# Load the project-level .env before any Traveller.AI agent is imported.
+# Existing process environment variables take precedence over .env values.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
+
 
 logger = logging.getLogger("traveller_ai.mcp")
 
@@ -213,6 +222,7 @@ def research_multiple_destinations_tool(
         raise ValueError("max_places_per_destination must be between 1 and 20.")
 
     from agents.travel_research_agent_v1 import research_multiple_destinations
+
     with redirect_stdout(sys.stderr):
         result = research_multiple_destinations(
             destinations=destinations,
