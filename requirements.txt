@@ -1,12 +1,28 @@
+# Traveller.AI direct project dependencies
+# Development environment: Python 3.12
+
 streamlit==1.68.0
 streamlit-searchbox==0.1.5
+
+# Agent orchestration and LLM integrations
 langchain==1.5.3
 langgraph==1.3.1
 langchain-groq==1.2.1
 groq==1.7.0
-chromadb==1.5.9
+sarvamai
+
+# MCP tool integration
+mcp>=2.3,<3
+
+# PostgreSQL database access (geographical data and RAG / pgvector)
+psycopg[binary]==3.3.10
+
+# RAG embeddings
 sentence-transformers==6.3.0
+
+# Data handling and configuration
 pandas==3.1.2
 python-dotenv==1.2.4
-sarvamai
-mcp>=2.3,<3
+
+# HTTP client used by research integrations
+httpx
