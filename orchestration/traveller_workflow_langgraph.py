@@ -12,6 +12,7 @@ import copy
 import inspect
 import json
 import time
+from decimal import Decimal
 from typing import Any, Callable, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -32,6 +33,8 @@ class TravellerWorkflowState(TypedDict, total=False):
     selected_destination: Optional[dict]
     trip_details_override: Optional[dict]
     use_mcp: bool
+    use_rag: bool
+    travel_knowledge_result: dict
     result: dict
     request_result: dict
     destinations: list[dict]
@@ -39,6 +42,21 @@ class TravellerWorkflowState(TypedDict, total=False):
     research_result: dict
     plan_result: dict
     next_step: str
+
+
+def _json_safe_value(value: Any) -> Any:
+    """Recursively convert database numeric values to JSON-safe Python values."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {key: _json_safe_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_json_safe_value(item) for item in value]
+    if isinstance(value, set):
+        return [_json_safe_value(item) for item in value]
+    return value
 
 
 def _call_with_supported_kwargs(function, *args, **kwargs):
@@ -113,6 +131,7 @@ def _initialise(state: TravellerWorkflowState):
             "errors": [],
             "travel_request_result": None,
             "research_result": None,
+            "travel_knowledge_result": None,
             "plan_result": None,
             "research_destinations": [],
             "skipped_destinations": [],
@@ -212,6 +231,11 @@ def _analyse_request(state: TravellerWorkflowState):
             "unsupported_entities": 0,
         }
 
+    # Geographic database records can contain Decimal coordinates. Convert
+    # them before destination preparation and before storing them in workflow
+    # state/result objects, which may later be JSON-serialised by MCP/Streamlit.
+    request_result = _json_safe_value(request_result)
+
     result = updates["result"]
     result["travel_request_result"] = request_result
     expected = state.get("expected_destination")
@@ -255,6 +279,13 @@ def _prepare_destinations(state: TravellerWorkflowState):
     from tools.research_destination_builder import build_research_destinations
     try:
         destinations, skipped = build_research_destinations(state["request_result"])
+        # Region/country hub lookups happen inside build_research_destinations()
+        # and can return Decimal latitude/longitude values from PostgreSQL.
+        # The request records were normalised earlier, but these newly-created
+        # research destination records must also be normalised before they are
+        # stored in workflow state or passed to MCP via json.dumps().
+        destinations = _json_safe_value(destinations)
+        skipped = _json_safe_value(skipped)
     except RuntimeError as error:
         result = updates["result"]
         result.update({
@@ -378,6 +409,89 @@ def _enrich_access(state: TravellerWorkflowState):
 
 
 @_safe_node
+def _retrieve_travel_knowledge(state: TravellerWorkflowState):
+    """
+    Retrieve relevant reference knowledge without making it a dependency
+    for itinerary generation. RAG failures are recorded as warnings and
+    do not stop the existing planner.
+    """
+    updates = _stage(
+        state,
+        "travel_knowledge_retrieval",
+        "Retrieving relevant travel knowledge from the Traveller.AI knowledge base."
+        if state.get("use_rag", False)
+        else "Travel knowledge retrieval is disabled for this workflow run."
+    )
+
+    if not state.get("use_rag", False):
+        knowledge_result = {
+            "success": False,
+            "status": "disabled",
+            "result_count": 0,
+            "results": [],
+            "error": None,
+        }
+    else:
+        try:
+            from rag.travel_knowledge_service import TravelKnowledgeService
+
+            service = TravelKnowledgeService()
+            knowledge_result = service.search(
+                query=state.get("user_request", ""),
+                top_k=5,
+            )
+
+            if not isinstance(knowledge_result, dict):
+                knowledge_result = {
+                    "success": False,
+                    "status": "invalid_service_response",
+                    "result_count": 0,
+                    "results": [],
+                    "error": {
+                        "code": "INVALID_SERVICE_RESPONSE",
+                        "message": "The travel knowledge service returned an unexpected response.",
+                        "technical_detail": None,
+                    },
+                }
+            else:
+                knowledge_result = copy.deepcopy(knowledge_result)
+                knowledge_result["status"] = (
+                    "completed" if knowledge_result.get("success") else "failed"
+                )
+
+        except Exception as error:
+            knowledge_result = {
+                "success": False,
+                "status": "failed",
+                "result_count": 0,
+                "results": [],
+                "error": {
+                    "code": "RAG_NODE_ERROR",
+                    "message": "Travel knowledge retrieval was unavailable; itinerary planning will continue.",
+                    "technical_detail": f"{type(error).__name__}: {error}",
+                },
+            }
+
+    result = updates["result"]
+    result["travel_knowledge_result"] = knowledge_result
+
+    if knowledge_result.get("success"):
+        result.setdefault("messages", []).append(
+            f"Retrieved {knowledge_result.get('result_count', 0)} travel knowledge passage(s)."
+        )
+    elif state.get("use_rag", False):
+        result.setdefault("warnings", []).append(
+            "Travel knowledge retrieval was unavailable; itinerary planning continued without RAG context."
+        )
+
+    return {
+        "result": result,
+        "travel_knowledge_result": knowledge_result,
+        "next_step": "planning",
+    }
+
+
+@_safe_node
 def _create_itinerary(state: TravellerWorkflowState):
     updates = _stage(
         state, "budget_itinerary_planner",
@@ -478,6 +592,7 @@ def build_traveller_workflow_graph():
     graph.add_node("prepare_destinations", _prepare_destinations)
     graph.add_node("research_destinations", _research_destinations)
     graph.add_node("enrich_access", _enrich_access)
+    graph.add_node("retrieve_travel_knowledge", _retrieve_travel_knowledge)
     graph.add_node("create_itinerary", _create_itinerary)
     graph.add_node("route_and_validate", _route_and_validate)
 
@@ -494,7 +609,8 @@ def build_traveller_workflow_graph():
     graph.add_conditional_edges("research_destinations", _route_after_node, {
         "enrichment": "enrich_access", "end": END,
     })
-    graph.add_edge("enrich_access", "create_itinerary")
+    graph.add_edge("enrich_access", "retrieve_travel_knowledge")
+    graph.add_edge("retrieve_travel_knowledge", "create_itinerary")
     # A planner exception is captured by _safe_node and marks next_step=end.
     # Do not enter routing/validation unless planning actually succeeded.
     graph.add_conditional_edges("create_itinerary", _route_after_node, {
@@ -516,6 +632,7 @@ def run_travel_workflow(
     selected_destination: Optional[dict] = None,
     trip_details_override: Optional[dict] = None,
     use_mcp: bool = False,
+    use_rag: bool = False,
 ) -> dict:
     """Run the LangGraph workflow using the legacy public function contract."""
     global _TRAVELLER_GRAPH
@@ -530,6 +647,7 @@ def run_travel_workflow(
         "selected_destination": selected_destination,
         "trip_details_override": trip_details_override,
         "use_mcp": bool(use_mcp),
+        "use_rag": bool(use_rag),
     }
     final_state = _TRAVELLER_GRAPH.invoke(initial_state)
     return final_state.get("result", {
