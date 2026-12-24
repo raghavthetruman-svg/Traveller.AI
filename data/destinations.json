@@ -1,0 +1,156 @@
+
+{
+  "version": "0.1",
+  "description": "Initial test dataset for Traveller.AI destination identification",
+  "locations": [
+    {
+      "name": "Switzerland",
+      "type": "country",
+      "country": "Switzerland",
+      "country_code": "CH",
+      "aliases": ["Swiss Confederation"]
+    },
+    {
+      "name": "Japan",
+      "type": "country",
+      "country": "Japan",
+      "country_code": "JP",
+      "aliases": []
+    },
+    {
+      "name": "United Kingdom",
+      "type": "country",
+      "country": "United Kingdom",
+      "country_code": "GB",
+      "aliases": ["UK", "Britain", "Great Britain"]
+    },
+    {
+      "name": "France",
+      "type": "country",
+      "country": "France",
+      "country_code": "FR",
+      "aliases": []
+    },
+    {
+      "name": "New Zealand",
+      "type": "country",
+      "country": "New Zealand",
+      "country_code": "NZ",
+      "aliases": ["NZ"]
+    },
+    {
+      "name": "South Africa",
+      "type": "country",
+      "country": "South Africa",
+      "country_code": "ZA",
+      "aliases": []
+    },
+    {
+      "name": "Croatia",
+      "type": "country",
+      "country": "Croatia",
+      "country_code": "HR",
+      "aliases": []
+    },
+    {
+      "name": "United States",
+      "type": "country",
+      "country": "United States",
+      "country_code": "US",
+      "aliases": ["USA", "US", "United States of America"]
+    },
+    {
+      "name": "Lucerne",
+      "type": "city",
+      "country": "Switzerland",
+      "country_code": "CH",
+      "aliases": ["Luzern"]
+    },
+    {
+      "name": "Interlaken",
+      "type": "city",
+      "country": "Switzerland",
+      "country_code": "CH",
+      "aliases": []
+    },
+    {
+      "name": "Zurich",
+      "type": "city",
+      "country": "Switzerland",
+      "country_code": "CH",
+      "aliases": ["Zürich"]
+    },
+    {
+      "name": "Tokyo",
+      "type": "city",
+      "country": "Japan",
+      "country_code": "JP",
+      "aliases": []
+    },
+    {
+      "name": "Kyoto",
+      "type": "city",
+      "country": "Japan",
+      "country_code": "JP",
+      "aliases": []
+    },
+    {
+      "name": "Osaka",
+      "type": "city",
+      "country": "Japan",
+      "country_code": "JP",
+      "aliases": []
+    },
+    {
+      "name": "London",
+      "type": "city",
+      "country": "United Kingdom",
+      "country_code": "GB",
+      "aliases": []
+    },
+    {
+      "name": "Paris",
+      "type": "city",
+      "country": "France",
+      "country_code": "FR",
+      "aliases": []
+    },
+    {
+      "name": "Queenstown",
+      "type": "city",
+      "country": "New Zealand",
+      "country_code": "NZ",
+      "aliases": []
+    },
+    {
+      "name": "Cape Town",
+      "type": "city",
+      "country": "South Africa",
+      "country_code": "ZA",
+      "aliases": []
+    },
+    {
+      "name": "Dubrovnik",
+      "type": "city",
+      "country": "Croatia",
+      "country_code": "HR",
+      "aliases": []
+    },
+    {
+      "name": "Springfield",
+      "type": "city",
+      "country": "United States",
+      "country_code": "US",
+      "region": "Illinois",
+      "aliases": []
+    },
+    {
+      "name": "Springfield",
+      "type": "city",
+      "country": "United States",
+      "country_code": "US",
+      "region": "Missouri",
+      "aliases": []
+    }
+  ]
+}

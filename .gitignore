@@ -1,13 +1,29 @@
+
+# Python
 .venv/
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+
+# Environment and secrets
 .env
-chroma_db/
+.env.*
+!.env.example
+
+# IDE
 .vscode/
+
+# Local backups
 Backup/
-memory/
-data/
+
+# Large GeoNames datasets
+data/geonames/
+
+# Local pgvector source/build files
 pgvector/
 pgvector.zip
-.pytest_cache/
+
+# Temporary files
 *.log
+*.tmp
+*.bak

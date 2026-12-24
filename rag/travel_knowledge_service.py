@@ -13,6 +13,7 @@ from pathlib import Path
 import psycopg
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
+from langsmith import traceable
 
 from rag.retrieve_travel_knowledge import embed_query, retrieve
 
@@ -82,6 +83,10 @@ class TravelKnowledgeService:
 
         return load_embedding_model()
 
+    @traceable(
+        name="Travel knowledge semantic retrieval",
+        run_type="retriever",
+    )
     def search(
         self,
         query,
