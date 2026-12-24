@@ -141,12 +141,65 @@ def render_travel_workflow_result(workflow_result):
     research_result = workflow_result.get("research_result", {}) or {}
     plan = workflow_result.get("plan_result", {}) or {}
     trip_details = request_result.get("trip_details", {}) or {}
+    travel_knowledge = workflow_result.get("travel_knowledge_result", {}) or {}
 
     st.success("Your journey plan is ready.")
     st.markdown("### Your journey at a glance")
     st.write(plan.get("trip_title", "Your Traveller.AI journey"))
     if plan.get("planning_summary"):
         st.write(plan["planning_summary"])
+
+    # RAG is currently integrated as a retrieval stage. The retrieved passages
+    # are exposed for inspection; the frozen itinerary planner does not yet
+    # consume them when generating activities.
+    with st.expander("Travel knowledge retrieval", expanded=False):
+        rag_status = travel_knowledge.get("status", "not_reported")
+        rag_count = travel_knowledge.get("result_count", 0) or 0
+
+        if rag_status == "completed":
+            st.success(f"Retrieved {rag_count} relevant travel knowledge passage(s).")
+        elif rag_status == "failed":
+            st.warning("Travel knowledge retrieval was unavailable for this request.")
+            rag_error = travel_knowledge.get("error")
+            if rag_error:
+                st.caption(str(rag_error.get("message", rag_error)) if isinstance(rag_error, dict) else str(rag_error))
+        elif rag_status == "disabled":
+            st.info("Travel knowledge retrieval was disabled for this request.")
+        else:
+            st.info("No travel knowledge retrieval status was returned.")
+
+        rag_results = travel_knowledge.get("results", []) or []
+        if rag_results:
+            for index, item in enumerate(rag_results, start=1):
+                if not isinstance(item, dict):
+                    continue
+                title = (
+                    item.get("source_title")
+                    or item.get("destination_name")
+                    or f"Retrieved passage {index}"
+                )
+                category = item.get("knowledge_category") or item.get("category") or "general"
+                similarity = item.get("similarity")
+                if similarity is None:
+                    similarity = item.get("similarity_score")
+                heading = f"{index}. {title} · {category}"
+                if isinstance(similarity, (int, float)):
+                    heading += f" · similarity {similarity:.3f}"
+                with st.container(border=True):
+                    st.markdown(f"**{heading}**")
+                    content = item.get("content") or item.get("text") or ""
+                    if content:
+                        st.write(content)
+                    source_url = item.get("source_url") or item.get("url")
+                    if source_url:
+                        st.markdown(f"[Source reference]({source_url})")
+        elif rag_status == "completed":
+            st.caption("The retrieval service completed but returned no matching passages.")
+
+        st.caption(
+            "Integration note: these passages are retrieved and displayed for transparency. "
+            "The current itinerary planner does not yet use them to generate or change the itinerary."
+        )
 
     col_a, col_b, col_c = st.columns(3)
     with col_a:
@@ -193,9 +246,6 @@ def render_travel_workflow_result(workflow_result):
                             f"{route.get('duration_minutes')} min · "
                             f"{route.get('mode', 'route mode')}"
                         )
-                    access_status = activity.get("planner_access_status")
-                    if access_status and access_status != "evidence_available":
-                        st.info("Visitor access or operating arrangements need confirmation before travel.")
                     st.divider()
 
                 alternatives = day.get("optional_alternatives", []) or []
@@ -213,15 +263,8 @@ def render_travel_workflow_result(workflow_result):
         for warning in warnings:
             st.warning(warning)
 
-    enrichment = research_result.get("visitor_access_enrichment", {}) or {}
-    st.caption(
-        "Nearby mapped infrastructure is supporting evidence only; it does not confirm "
-        "that a place is open, publicly accessible, or operating on your travel dates."
-    )
-
     with st.expander("See planning and research details"):
         st.write("**Research status:**", research_result.get("research_status"))
-        st.write("**Visitor infrastructure enrichment:**", enrichment.get("status", "not reported"))
         st.write("**Budget allocation and planner diagnostics**")
         if plan.get("budget_allocation"):
             st.json(plan["budget_allocation"])
