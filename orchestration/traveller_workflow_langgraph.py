@@ -513,7 +513,18 @@ def _create_itinerary(state: TravellerWorkflowState):
     kwargs = {}
     if state.get("selected_themes"):
         kwargs["selected_themes"] = state["selected_themes"]
-    plan = create_travel_plan(
+
+    knowledge_result = state.get("travel_knowledge_result") or {}
+    if (
+        isinstance(knowledge_result, dict)
+        and knowledge_result.get("success") is True
+        and isinstance(knowledge_result.get("results"), list)
+        and knowledge_result.get("results")
+    ):
+        kwargs["travel_knowledge_context"] = knowledge_result["results"]
+
+    plan = _call_with_supported_kwargs(
+        create_travel_plan,
         travel_request_result=state["request_result"],
         research_result=state["research_result"],
         **kwargs,

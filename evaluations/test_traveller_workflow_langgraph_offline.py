@@ -22,7 +22,8 @@ class WorkflowHarness:
     def __init__(self, *, request_result=None, destinations=None, skipped=None,
                  research_results=None, plan_result=None, enrichment_error=False,
                  route_error=False, transfer_error=False, planner_error=None,
-                 preparation_error=None):
+                 preparation_error=None, knowledge_result=None,
+                 knowledge_error=None):
         self.events = []
         self.request_result = request_result or {
             "status": "identified",
@@ -44,6 +45,18 @@ class WorkflowHarness:
         self.route_error = route_error
         self.transfer_error = transfer_error
         self.planner_error = planner_error
+        self.knowledge_result = knowledge_result if knowledge_result is not None else {
+            "success": True,
+            "status": "completed",
+            "result_count": 1,
+            "results": [{
+                "source_title": "Swiss travel basics",
+                "knowledge_category": "destination_guide",
+                "content": "Swiss local transport is commonly integrated across rail and bus networks."
+            }]
+        }
+        self.knowledge_error = knowledge_error
+        self.planner_kwargs = None
         self.research_calls = 0
         self.sleep = Mock()
 
@@ -106,11 +119,25 @@ class WorkflowHarness:
                 raise RuntimeError("mock enrichment outage")
             return dict(research_result, visitor_access_enrichment={"status": "completed"})
 
-        def create(travel_request_result, research_result):
+        def create(travel_request_result, research_result, **kwargs):
             self.events.append("planner")
+            self.planner_kwargs = dict(kwargs)
             if self.planner_error:
                 raise RuntimeError(self.planner_error)
             return dict(self.plan_result)
+
+        def knowledge_service_factory():
+            if self.knowledge_error:
+                raise RuntimeError("mock RAG outage")
+
+            class FakeTravelKnowledgeService:
+                def search(inner_self, query, top_k=5):
+                    self.events.append("rag_retrieval")
+                    if isinstance(self.knowledge_result, Exception):
+                        raise self.knowledge_result
+                    return self.knowledge_result
+
+            return FakeTravelKnowledgeService()
 
         def safety(plan):
             self.events.append("safety")
@@ -157,11 +184,16 @@ class WorkflowHarness:
                 create_travel_plan=create,
                 apply_pre_route_safety_adjustments=safety,
                 validate_route_aware_itinerary=validate),
+            "rag": module_with("rag"),
+            "rag.travel_knowledge_service": module_with(
+                "rag.travel_knowledge_service",
+                TravelKnowledgeService=knowledge_service_factory),
         }
 
 
 class TravellerWorkflowOfflineTests(unittest.TestCase):
-    def run_with_harness(self, harness, request="Plan a 3-day trip to Lucerne", *, use_mcp=False):
+    def run_with_harness(self, harness, request="Plan a 3-day trip to Lucerne", *,
+                         use_mcp=False, use_rag=False):
         fake_modules = harness.modules()
         # Force a fresh import so each test gets the intended fake modules.
         sys.modules.pop(WORKFLOW_MODULE, None)
@@ -169,7 +201,9 @@ class TravellerWorkflowOfflineTests(unittest.TestCase):
             "time.sleep", harness.sleep
         ):
             workflow = importlib.import_module(WORKFLOW_MODULE)
-            result = workflow.run_travel_workflow(request, use_mcp=use_mcp)
+            result = workflow.run_travel_workflow(
+                request, use_mcp=use_mcp, use_rag=use_rag
+            )
         return result
 
     def test_empty_request_stops_before_agents(self):
@@ -345,6 +379,41 @@ class TravellerWorkflowOfflineTests(unittest.TestCase):
         self.assertEqual(harness.events.count("research"), 2)
         self.assertNotIn("mcp_research", harness.events)
         self.assertEqual(result["research_result"]["destinations_researched"], 2)
+
+    def test_successful_rag_passages_are_passed_to_planner(self):
+        harness = WorkflowHarness()
+        result = self.run_with_harness(harness, use_rag=True)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(harness.events.count("rag_retrieval"), 1)
+        self.assertEqual(
+            harness.planner_kwargs["travel_knowledge_context"],
+            harness.knowledge_result["results"]
+        )
+
+    def test_disabled_rag_does_not_pass_context_to_planner(self):
+        harness = WorkflowHarness()
+        result = self.run_with_harness(harness, use_rag=False)
+        self.assertEqual(result["status"], "completed")
+        self.assertNotIn("travel_knowledge_context", harness.planner_kwargs)
+        self.assertNotIn("rag_retrieval", harness.events)
+
+    def test_empty_rag_results_continue_without_context(self):
+        harness = WorkflowHarness(knowledge_result={
+            "success": True, "status": "completed", "result_count": 0, "results": []
+        })
+        result = self.run_with_harness(harness, use_rag=True)
+        self.assertEqual(result["status"], "completed")
+        self.assertNotIn("travel_knowledge_context", harness.planner_kwargs)
+
+    def test_rag_failure_continues_without_context(self):
+        harness = WorkflowHarness(knowledge_error=True)
+        result = self.run_with_harness(harness, use_rag=True)
+        self.assertEqual(result["status"], "completed")
+        self.assertNotIn("travel_knowledge_context", harness.planner_kwargs)
+        self.assertTrue(any(
+            "retrieval was unavailable" in item
+            for item in result.get("warnings", [])
+        ))
 
     def test_unmatched_research_failure_does_not_reach_planner(self):
         first = WorkflowHarness.completed_research()

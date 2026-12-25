@@ -149,9 +149,9 @@ def render_travel_workflow_result(workflow_result):
     if plan.get("planning_summary"):
         st.write(plan["planning_summary"])
 
-    # RAG is currently integrated as a retrieval stage. The retrieved passages
-    # are exposed for inspection; the frozen itinerary planner does not yet
-    # consume them when generating activities.
+    # RAG passages are supplied to the itinerary planner as supplementary
+    # travel knowledge. They do not override researched attractions, verified
+    # access evidence, route details, prices, or the traveller's trip constraints.
     with st.expander("Travel knowledge retrieval", expanded=False):
         rag_status = travel_knowledge.get("status", "not_reported")
         rag_count = travel_knowledge.get("result_count", 0) or 0
@@ -197,8 +197,10 @@ def render_travel_workflow_result(workflow_result):
             st.caption("The retrieval service completed but returned no matching passages.")
 
         st.caption(
-            "Integration note: these passages are retrieved and displayed for transparency. "
-            "The current itinerary planner does not yet use them to generate or change the itinerary."
+            "Integration note: retrieved passages are also supplied to the itinerary planner "
+            "as supplementary travel knowledge. They may help provide general context, but "
+            "they cannot introduce or replace researched attractions, verified access evidence, "
+            "route details, prices, or the dates, budget and preferences supplied for this trip."
         )
 
     col_a, col_b, col_c = st.columns(3)

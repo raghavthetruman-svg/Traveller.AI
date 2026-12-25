@@ -492,12 +492,59 @@ def calculate_budget_allocation(trip_details):
 # 8. BUILD THE SARVAM ITINERARY PROMPT
 # ---------------------------------------------------------
 
+def prepare_travel_knowledge_context(passages, max_passages=5,
+                                     max_chars_per_passage=1200,
+                                     max_total_chars=5000):
+    """Return a bounded, JSON-safe list of supplementary RAG passages.
+
+    RAG content is reference material only. It is not used to expand the
+    verified attraction inventory or to establish prices, access or routes.
+    """
+    if not isinstance(passages, list):
+        return []
+
+    prepared = []
+    total_chars = 0
+
+    for item in passages[:max_passages]:
+        if not isinstance(item, dict):
+            continue
+
+        content = item.get("content") or item.get("text")
+        if not isinstance(content, str) or not content.strip():
+            continue
+
+        remaining = max_total_chars - total_chars
+        if remaining <= 0:
+            break
+
+        content = content.strip()[:min(max_chars_per_passage, remaining)]
+        if not content:
+            continue
+
+        title = item.get("source_title") or item.get("destination_name") or ""
+        category = item.get("knowledge_category") or item.get("category") or ""
+        source_url = item.get("source_url") or item.get("url") or ""
+
+        prepared.append({
+            "title": str(title)[:200] if title else None,
+            "category": str(category)[:100] if category else None,
+            "source_url": str(source_url)[:500] if source_url else None,
+            "content": content
+        })
+        total_chars += len(content)
+
+    return prepared
+
+
+
 def build_itinerary_prompt(
     user_request,
     destinations,
     trip_details,
     research_places,
-    selected_themes=None
+    selected_themes=None,
+    travel_knowledge_context=None
 ):
 
     """
@@ -515,6 +562,10 @@ def build_itinerary_prompt(
         "theme_selection_mode": "balanced" if not selected_themes else "personalised",
         "available_attractions": research_places
     }
+
+    rag_context = prepare_travel_knowledge_context(travel_knowledge_context)
+    if rag_context:
+        planning_context["supplementary_travel_knowledge"] = rag_context
 
     system_prompt = """
 You are the Budget and Itinerary Planner Agent of Traveller.AI.
@@ -557,6 +608,16 @@ THEME GUIDANCE:
 - A place should only be treated as a theme match when its supplied category/tags or name provide reasonable evidence.
 - If selected_themes is empty, create a balanced itinerary with variety across the available inventory; do not invent a preference.
 - Themes guide selection and sequencing; they do not override destination identity, access evidence, budget, date, safety or route constraints.
+
+SUPPLEMENTARY RAG KNOWLEDGE:
+- supplementary_travel_knowledge, when present, is background/reference material only.
+- It may help with general cultural context, practical planning considerations or explanatory wording.
+- It may be outdated, incomplete or only loosely relevant. Use it cautiously and do not present it as current verified information.
+- It must NEVER add an attraction, restaurant, hotel, activity, opening hour, ticket price, reservation, route, travel time, visitor-access claim or transport connection.
+- The only attractions that may be scheduled are those in available_attractions. The supplied research and visitor-access evidence remain authoritative for attraction identity, destination, access and route details.
+- Never let RAG content override the traveller's dates, duration, budget, dietary preferences or other explicit requirements.
+- If supplementary knowledge conflicts with verified research or the trip request, ignore the RAG content.
+- If a passage is irrelevant or uncertain, do not use it.
 
 STRICT RULES:
 
@@ -1089,7 +1150,8 @@ def normalise_planning_warnings(warnings, budget_allocation):
 def create_travel_plan(
     travel_request_result,
     research_result,
-    selected_themes=None
+    selected_themes=None,
+    travel_knowledge_context=None
 ):
 
     """
@@ -1246,7 +1308,8 @@ def create_travel_plan(
         destinations,
         trip_details,
         research_places,
-        selected_themes=selected_themes
+        selected_themes=selected_themes,
+        travel_knowledge_context=travel_knowledge_context
     )
 
     # Step 6: Generate itinerary using Sarvam.
