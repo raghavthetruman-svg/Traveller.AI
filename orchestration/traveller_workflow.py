@@ -203,8 +203,19 @@ def _merge_research_results(initial_result, retry_result, requested_count):
     return output
 
 
-def _retry_failed_destinations(initial_result, all_destinations, callback=None):
-    """Retry failed destinations using only the Research Agent's supported inputs."""
+def _retry_failed_destinations(
+    initial_result,
+    all_destinations,
+    callback=None,
+    research_function=None,
+):
+    """
+    Retry failed destinations through the supplied research adapter.
+
+    When no adapter is supplied, retain the legacy direct-agent behaviour.
+    LangGraph supplies an MCP-backed adapter when MCP is enabled, so retries
+    follow the same execution path as the initial research call.
+    """
     failures = initial_result.get("failed_destinations", []) or []
     if not failures:
         return initial_result
@@ -218,10 +229,12 @@ def _retry_failed_destinations(initial_result, all_destinations, callback=None):
         _notify(callback, f"Waiting {wait_seconds} seconds before retrying failed destination research.")
         time.sleep(wait_seconds)
 
-    from agents.travel_research_agent_v1 import research_multiple_destinations
+    if research_function is None:
+        from agents.travel_research_agent_v1 import research_multiple_destinations
+        research_function = research_multiple_destinations
 
     _notify(callback, f"Retrying research for {len(retry_inputs)} destination(s).")
-    retry_result = research_multiple_destinations(
+    retry_result = research_function(
         destinations=retry_inputs,
         search_radius_metres=25000,
         max_places_per_destination=8,

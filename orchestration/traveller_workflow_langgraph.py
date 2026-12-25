@@ -323,35 +323,47 @@ def _research_destinations(state: TravellerWorkflowState):
         f"Researching {len(destinations)} verified destination(s)."
     )
     if state.get("use_mcp", False):
-        # MCP delegates to the existing multi-destination agent and preserves
-        # its established grouped result structure and destination metadata.
+        # Use one MCP adapter for both the initial attempt and failed-city
+        # retries. This keeps MCP-enabled research on a single execution path.
         from mcp_server.client import call_mcp_tool
-        initial = call_mcp_tool(
-            "travel_research_multiple",
-            {
-                "destinations_json": json.dumps(destinations, ensure_ascii=False),
-                "search_radius_metres": 25000,
-                "max_places_per_destination": 8,
-            },
-        )
-    else:
-        # Direct adapter remains available for deterministic offline tests and
-        # local troubleshooting. The Streamlit application enables MCP.
-        from agents.travel_research_agent_v1 import research_multiple_destinations
-        initial = research_multiple_destinations(
+
+        def research_function(*, destinations, search_radius_metres, max_places_per_destination):
+            return call_mcp_tool(
+                "travel_research_multiple",
+                {
+                    "destinations_json": json.dumps(destinations, ensure_ascii=False),
+                    "search_radius_metres": search_radius_metres,
+                    "max_places_per_destination": max_places_per_destination,
+                },
+            )
+
+        initial = research_function(
             destinations=destinations,
             search_radius_metres=25000,
             max_places_per_destination=8,
         )
-    # Retry remains a dedicated, observable graph stage while retaining the
-    # established cooldown, merge, and first-pass-success preservation logic.
+    else:
+        # Direct adapter remains available for deterministic offline tests and
+        # local troubleshooting. The legacy helper defaults to this agent too.
+        from agents.travel_research_agent_v1 import research_multiple_destinations
+        research_function = research_multiple_destinations
+        initial = research_function(
+            destinations=destinations,
+            search_radius_metres=25000,
+            max_places_per_destination=8,
+        )
+    # Retry remains a dedicated, observable graph stage and uses the same
+    # adapter as the initial attempt while preserving the established merge.
     retry_updates = _stage(
         {**state, "result": updates["result"]},
         "research_retry",
         "Checking research coverage and retrying failed destinations when possible."
     )
     research_result = _retry_failed_destinations(
-        initial, destinations, callback=state.get("progress_callback")
+        initial,
+        destinations,
+        callback=state.get("progress_callback"),
+        research_function=research_function,
     )
     result = retry_updates["result"]
     result["research_result"] = research_result

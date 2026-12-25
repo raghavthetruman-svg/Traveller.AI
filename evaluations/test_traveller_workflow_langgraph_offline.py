@@ -76,12 +76,29 @@ class WorkflowHarness:
                 raise self.preparation_error
             return self.destinations, self.skipped
 
-        def research(destinations, **kwargs):
-            self.events.append("research")
+        def next_research_result(destinations, event_name):
+            self.events.append(event_name)
             self.research_calls += 1
             if self.research_calls > len(self.research_results):
                 return self.research_results[-1]
             return self.research_results[self.research_calls - 1]
+
+        def research(destinations, **kwargs):
+            return next_research_result(destinations, "research")
+
+        def call_mcp_tool(tool_name, arguments):
+            if tool_name == "travel_research_multiple":
+                import json
+                destinations = json.loads(arguments["destinations_json"])
+                return next_research_result(destinations, "mcp_research")
+            if tool_name == "visitor_access_enrichment":
+                import json
+                research_result = json.loads(arguments["research_result_json"])
+                self.events.append("mcp_enrichment")
+                if self.enrichment_error:
+                    raise RuntimeError("mock enrichment outage")
+                return dict(research_result, visitor_access_enrichment={"status": "completed"})
+            raise AssertionError(f"Unexpected MCP tool: {tool_name}")
 
         def enrich(research_result, **kwargs):
             self.events.append("enrichment")
@@ -118,6 +135,9 @@ class WorkflowHarness:
         return {
             "agents": module_with("agents"),
             "tools": module_with("tools"),
+            "mcp_server": module_with("mcp_server"),
+            "mcp_server.client": module_with(
+                "mcp_server.client", call_mcp_tool=call_mcp_tool),
             "agents.travel_request_agent_v1": module_with(
                 "agents.travel_request_agent_v1", analyse_travel_request=analyse),
             "tools.research_destination_builder": module_with(
@@ -141,7 +161,7 @@ class WorkflowHarness:
 
 
 class TravellerWorkflowOfflineTests(unittest.TestCase):
-    def run_with_harness(self, harness, request="Plan a 3-day trip to Lucerne"):
+    def run_with_harness(self, harness, request="Plan a 3-day trip to Lucerne", *, use_mcp=False):
         fake_modules = harness.modules()
         # Force a fresh import so each test gets the intended fake modules.
         sys.modules.pop(WORKFLOW_MODULE, None)
@@ -149,7 +169,7 @@ class TravellerWorkflowOfflineTests(unittest.TestCase):
             "time.sleep", harness.sleep
         ):
             workflow = importlib.import_module(WORKFLOW_MODULE)
-            result = workflow.run_travel_workflow(request)
+            result = workflow.run_travel_workflow(request, use_mcp=use_mcp)
         return result
 
     def test_empty_request_stops_before_agents(self):
@@ -262,6 +282,69 @@ class TravellerWorkflowOfflineTests(unittest.TestCase):
         self.assertEqual(harness.research_calls, 2)
         self.assertEqual(result["research_result"]["destinations_researched"], 2)
         self.assertEqual(result["research_result"]["destinations_failed"], 0)
+
+    def test_mcp_enabled_retry_uses_mcp_for_initial_and_failed_destination_calls(self):
+        first = WorkflowHarness.completed_research()
+        first["research_status"] = "partial"
+        first["destinations_requested"] = 2
+        first["destinations_failed"] = 1
+        first["failed_destinations"] = [{
+            "name": "Interlaken",
+            "display_name": "Interlaken, Switzerland",
+            "country_code": "CH",
+            "error_type": "RuntimeError",
+            "error": "temporary mock outage",
+        }]
+        retry = WorkflowHarness.completed_research("Interlaken", "CH")
+        harness = WorkflowHarness(
+            destinations=[
+                {"name": "Lucerne", "country_name": "Switzerland", "country_code": "CH",
+                 "latitude": 47.05, "longitude": 8.30},
+                {"name": "Interlaken", "country_name": "Switzerland", "country_code": "CH",
+                 "latitude": 46.68, "longitude": 7.86},
+            ],
+            research_results=[first, retry],
+        )
+
+        result = self.run_with_harness(harness, use_mcp=True)
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(harness.research_calls, 2)
+        self.assertEqual(harness.events.count("mcp_research"), 2)
+        self.assertNotIn("research", harness.events)
+        self.assertEqual(result["research_result"]["destinations_researched"], 2)
+        self.assertEqual(result["research_result"]["destinations_failed"], 0)
+
+    def test_mcp_disabled_retry_uses_direct_agent(self):
+        first = WorkflowHarness.completed_research()
+        first["research_status"] = "partial"
+        first["destinations_requested"] = 2
+        first["destinations_failed"] = 1
+        first["failed_destinations"] = [{
+            "name": "Interlaken",
+            "display_name": "Interlaken, Switzerland",
+            "country_code": "CH",
+            "error_type": "RuntimeError",
+            "error": "temporary mock outage",
+        }]
+        retry = WorkflowHarness.completed_research("Interlaken", "CH")
+        harness = WorkflowHarness(
+            destinations=[
+                {"name": "Lucerne", "country_name": "Switzerland", "country_code": "CH",
+                 "latitude": 47.05, "longitude": 8.30},
+                {"name": "Interlaken", "country_name": "Switzerland", "country_code": "CH",
+                 "latitude": 46.68, "longitude": 7.86},
+            ],
+            research_results=[first, retry],
+        )
+
+        result = self.run_with_harness(harness, use_mcp=False)
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(harness.research_calls, 2)
+        self.assertEqual(harness.events.count("research"), 2)
+        self.assertNotIn("mcp_research", harness.events)
+        self.assertEqual(result["research_result"]["destinations_researched"], 2)
 
     def test_unmatched_research_failure_does_not_reach_planner(self):
         first = WorkflowHarness.completed_research()
