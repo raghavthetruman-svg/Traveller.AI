@@ -103,7 +103,7 @@ def research_nearby_attractions(
     latitude: float,
     longitude: float,
     search_radius_metres: int = 25000,
-    max_places: int = 8,
+    max_places: int = 16,
 ) -> dict[str, Any]:
     """
     Discover and compare nearby named places for a verified destination.
@@ -187,7 +187,7 @@ def enrich_visitor_access(
 def research_multiple_destinations_tool(
     destinations_json: str,
     search_radius_metres: int = 25000,
-    max_places_per_destination: int = 8,
+    max_places_per_destination: int = 16,
 ) -> dict[str, Any]:
     """Run the established multi-destination research aggregator unchanged."""
     if not isinstance(destinations_json, str) or not destinations_json.strip():
@@ -257,7 +257,7 @@ def travel_research(
     latitude: float,
     longitude: float,
     search_radius_metres: int = 25000,
-    max_places: int = 8,
+    max_places: int = 16,
 ) -> dict[str, Any]:
     """Discover nearby named attractions and compare practical routes."""
     try:
@@ -282,7 +282,7 @@ def travel_research(
 def travel_research_multiple(
     destinations_json: str,
     search_radius_metres: int = 25000,
-    max_places_per_destination: int = 8,
+    max_places_per_destination: int = 16,
 ) -> dict[str, Any]:
     """Research all verified destinations and preserve grouped aggregate output."""
     try:

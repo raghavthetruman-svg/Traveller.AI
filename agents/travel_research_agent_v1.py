@@ -470,7 +470,7 @@ def discover_nearby_places_wikidata(
 DEFAULT_SEARCH_RADIUS_METRES = 25000
 MAX_SEARCH_RADIUS_METRES = 50000
 
-MAX_POIS_TO_ROUTE = 8
+MAX_POIS_TO_ROUTE = 16
 # Discovery should be wider than the shortlist so relevant attractions are not
 # lost to an arbitrary 40-record Overpass response ceiling.
 MAX_DISCOVERY_CANDIDATES = 200
@@ -2207,7 +2207,7 @@ if __name__ == "__main__":
         latitude=47.05048,
         longitude=8.30635,
         search_radius_metres=25000,
-        max_places=8
+        max_places=16
     )
 
     print("\nFINAL SMART TRANSPORT RECOMMENDATIONS")

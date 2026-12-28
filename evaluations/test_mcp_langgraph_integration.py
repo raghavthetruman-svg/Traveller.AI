@@ -49,7 +49,7 @@ class MCPWorkflowIntegrationTests(unittest.TestCase):
                 destinations = json.loads(arguments["destinations_json"])
                 self.assertEqual(destinations, harness.destinations)
                 self.assertEqual(arguments["search_radius_metres"], 25000)
-                self.assertEqual(arguments["max_places_per_destination"], 8)
+                self.assertEqual(arguments["max_places_per_destination"], 16)
                 return harness.completed_research()
             if tool_name == "visitor_access_enrichment":
                 self.assertEqual(arguments["radius_metres"], 1500)

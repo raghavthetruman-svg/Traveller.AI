@@ -851,89 +851,109 @@ with st.container(border=True):
             }
 
             try:
-                from orchestration.traveller_workflow_langgraph import run_travel_workflow
+                from orchestration.traveller_workflow_langgraph import prepare_travel_workflow
 
-                with st.status("Traveller.AI is planning your journey...", expanded=True) as status_box:
-                    def update_progress(message):
-                        status_box.write(message)
+                # Pass form values as structured data so the request agent does not
+                # need to re-extract values already supplied by the traveller.
+                dietary_values = None
+                if dietary_preference == "Vegetarian (no egg)":
+                    dietary_values = ["vegetarian", "no egg"]
+                elif dietary_preference == "Vegetarian (eggs acceptable)":
+                    dietary_values = ["vegetarian", "eggs acceptable"]
+                elif dietary_preference == "Vegan":
+                    dietary_values = ["vegan"]
 
-                    # Pass form values as structured data. The workflow must
-                    # not depend on Sarvam re-extracting values the user entered.
-                    dietary_values = None
-                    if dietary_preference == "Vegetarian (no egg)":
-                        dietary_values = ["vegetarian", "no egg"]
-                    elif dietary_preference == "Vegetarian (eggs acceptable)":
-                        dietary_values = ["vegetarian", "eggs acceptable"]
-                    elif dietary_preference == "Vegan":
-                        dietary_values = ["vegan"]
-
-                    trip_details_override = {
-                        "duration_days": int(duration),
-                        "travel_month": (
-                            travel_start_date.strftime("%B")
-                            if travel_start_date else None
-                        ),
-                        "travel_year": (
-                            int(travel_start_date.year)
-                            if travel_start_date else None
-                        ),
-                        "start_date": (
-                            travel_start_date.isoformat()
-                            if travel_start_date else None
-                        ),
-                        "end_date": (
-                            travel_end_date.isoformat()
-                            if travel_end_date else None
-                        ),
-                        "origin_city": origin_city.strip() or None,
-                        "budget": {
-                            "amount": int(budget),
-                            "currency": "INR",
-                            "basis": "total",
-                        },
-                        "travellers": {
-                            "adults": int(travellers),
-                            "children": None,
-                            "infants": None,
-                        },
-                        "preferences": {
-                            "dietary": dietary_values,
-                            "accommodation": None,
-                            "travel_style": None,
-                            "other": [],
-                        },
-                    }
-
-                    workflow_result = run_travel_workflow(
+                trip_details_override = {
+                    "duration_days": int(duration),
+                    "travel_month": travel_start_date.strftime("%B") if travel_start_date else None,
+                    "travel_year": int(travel_start_date.year) if travel_start_date else None,
+                    "start_date": travel_start_date.isoformat() if travel_start_date else None,
+                    "end_date": travel_end_date.isoformat() if travel_end_date else None,
+                    "origin_city": origin_city.strip() or None,
+                    "budget": {"amount": int(budget), "currency": "INR", "basis": "total"},
+                    "travellers": {"adults": int(travellers), "children": None, "infants": None},
+                    "preferences": {"dietary": dietary_values, "accommodation": None,
+                                    "travel_style": None, "other": []},
+                }
+                with st.status("Checking your destination and preparing research hubs...", expanded=True) as status_box:
+                    preparation = prepare_travel_workflow(
                         user_request=user_request,
-                        progress_callback=update_progress,
+                        progress_callback=status_box.write,
                         expected_destination=destination.strip(),
                         origin_city=origin_city.strip() or None,
                         selected_themes=selected_themes,
                         selected_destination=(
                             selected_destination_record
                             if selected_destination_record
-                            and selected_destination_record.get("entity_type")
-                            in {"city", "region", "country"}
+                            and selected_destination_record.get("entity_type") in {"city", "region", "country"}
                             else None
                         ),
                         trip_details_override=trip_details_override,
                         use_mcp=True,
                         use_rag=True,
                     )
+                    status_box.update(label="Destination preparation complete.", state="complete", expanded=False)
 
-                    if workflow_result.get("status") == "completed":
-                        status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
-                    elif workflow_result.get("status") == "needs_clarification":
-                        status_box.update(label="A little more information is needed.", state="complete", expanded=True)
-                    else:
-                        status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
-
-                st.session_state["travel_workflow_result"] = workflow_result
-                render_travel_workflow_result(workflow_result)
+                if preparation.get("status") == "ready_for_hub_review":
+                    st.session_state["travel_pending_preparation"] = preparation["prepared_state"]
+                    st.session_state["travel_pending_hubs"] = preparation["destinations"]
+                    st.session_state["travel_pending_request"] = st.session_state["travel_request"]
+                    # Each new request starts with all newly proposed hubs selected.
+                    for hub_index in range(len(preparation["destinations"])):
+                        st.session_state[f"traveller_hub_{hub_index}"] = True
+                    st.session_state.pop("travel_workflow_result", None)
+                    st.rerun()
+                else:
+                    st.session_state["travel_workflow_result"] = preparation.get("result", {
+                        "status": "failed", "error": "Destination preparation did not return a result."
+                    })
+                    render_travel_workflow_result(st.session_state["travel_workflow_result"])
 
             except Exception as error:
-                st.error(f"Could not start the Traveller.AI workflow: {type(error).__name__}: {error}")
+                st.error(f"Could not prepare the Traveller.AI workflow: {type(error).__name__}: {error}")
+
+
+# Hub review is deliberately separated from the submitted form. The verified
+# preparation payload stays in server-side Streamlit session state.
+pending_preparation = st.session_state.get("travel_pending_preparation")
+if pending_preparation:
+    pending_hubs = st.session_state.get("travel_pending_hubs", []) or []
+    st.markdown("### Review your research locations")
+    st.write("Traveller.AI has identified these verified research hubs. Choose at least one to continue.")
+    selected_hubs = []
+    for index, hub in enumerate(pending_hubs):
+        hub_name = hub.get("display_name") or hub.get("name") or "Verified research hub"
+        country = hub.get("country_name")
+        description = f"{hub_name}"
+        if country and country not in hub_name:
+            description += f" · {country}"
+        key = f"traveller_hub_{index}"
+        if key not in st.session_state:
+            st.session_state[key] = True
+        if st.checkbox(description, key=key):
+            selected_hubs.append(hub)
+    if st.button("Continue with selected locations →", type="primary", use_container_width=True):
+        if not selected_hubs:
+            st.warning("Please select at least one research hub.")
+        else:
+            from orchestration.traveller_workflow_langgraph import complete_travel_workflow
+            with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
+                workflow_result = complete_travel_workflow(
+                    prepared_state=pending_preparation,
+                    selected_destinations=selected_hubs,
+                    progress_callback=status_box.write,
+                )
+                if workflow_result.get("status") == "completed":
+                    status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
+                elif workflow_result.get("status") == "needs_clarification":
+                    status_box.update(label="A little more information is needed.", state="complete", expanded=True)
+                else:
+                    status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
+            st.session_state["travel_workflow_result"] = workflow_result
+            st.session_state.pop("travel_pending_preparation", None)
+            st.session_state.pop("travel_pending_hubs", None)
+            render_travel_workflow_result(workflow_result)
+
 
 
 

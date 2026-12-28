@@ -340,7 +340,7 @@ def _research_destinations(state: TravellerWorkflowState):
         initial = research_function(
             destinations=destinations,
             search_radius_metres=25000,
-            max_places_per_destination=8,
+            max_places_per_destination=16,
         )
     else:
         # Direct adapter remains available for deterministic offline tests and
@@ -350,7 +350,7 @@ def _research_destinations(state: TravellerWorkflowState):
         initial = research_function(
             destinations=destinations,
             search_radius_metres=25000,
-            max_places_per_destination=8,
+            max_places_per_destination=16,
         )
     # Retry remains a dedicated, observable graph stage and uses the same
     # adapter as the initial attempt while preserving the established merge.
@@ -642,6 +642,143 @@ def build_traveller_workflow_graph():
     graph.add_edge("route_and_validate", END)
     return graph.compile()
 
+
+
+def prepare_travel_workflow(
+    user_request: str,
+    progress_callback: Optional[Callable[[str], None]] = None,
+    expected_destination: Optional[str] = None,
+    origin_city: Optional[str] = None,
+    selected_themes: Optional[list[str]] = None,
+    selected_destination: Optional[dict] = None,
+    trip_details_override: Optional[dict] = None,
+    use_mcp: bool = False,
+    use_rag: bool = False,
+) -> dict:
+    """Validate a request and prepare verified research hubs without researching them.
+
+    The returned preparation payload is intended to remain in Streamlit session state
+    between the hub-review screen and the continuation call.
+    """
+    state: TravellerWorkflowState = {
+        "user_request": user_request,
+        "progress_callback": progress_callback,
+        "expected_destination": expected_destination,
+        "origin_city": origin_city,
+        "selected_themes": selected_themes or [],
+        "selected_destination": selected_destination,
+        "trip_details_override": trip_details_override,
+        "use_mcp": bool(use_mcp),
+        "use_rag": bool(use_rag),
+    }
+    initial = _initialise(state)
+    state.update(initial)
+    if state.get("next_step") == "end":
+        return {"status": "failed", "result": state.get("result", {}), "prepared_state": None}
+    analysed = _analyse_request(state)
+    state.update(analysed)
+    if state.get("next_step") == "end":
+        return {"status": state.get("result", {}).get("status", "failed"),
+                "result": state.get("result", {}), "prepared_state": None}
+    prepared = _prepare_destinations(state)
+    state.update(prepared)
+    result = state.get("result", {})
+    if state.get("next_step") != "research":
+        return {"status": result.get("status", "failed"), "result": result, "prepared_state": None}
+
+    # Keep only the state needed to resume. The callback is supplied afresh when
+    # continuing, avoiding a non-serialisable closure in Streamlit session state.
+    payload = {
+        "user_request": user_request,
+        "expected_destination": expected_destination,
+        "origin_city": origin_city,
+        "selected_themes": selected_themes or [],
+        "use_mcp": bool(use_mcp),
+        "use_rag": bool(use_rag),
+        "request_result": copy.deepcopy(state["request_result"]),
+        "destinations": copy.deepcopy(state["destinations"]),
+        "skipped": copy.deepcopy(state.get("skipped", [])),
+        "result": copy.deepcopy(result),
+    }
+    return {"status": "ready_for_hub_review", "result": result,
+            "destinations": copy.deepcopy(state["destinations"]),
+            "prepared_state": payload}
+
+
+def complete_travel_workflow(
+    prepared_state: dict,
+    selected_destinations: list[dict],
+    progress_callback: Optional[Callable[[str], None]] = None,
+) -> dict:
+    """Continue a prepared workflow using only hubs returned by that preparation.
+
+    A selection must be a non-empty subset of the original verified hub records.
+    This prevents the UI from injecting arbitrary names or coordinates.
+    """
+    if not isinstance(prepared_state, dict):
+        raise ValueError("The prepared travel request is missing or invalid. Please submit it again.")
+    original = prepared_state.get("destinations")
+    if not isinstance(original, list) or not original:
+        raise ValueError("No verified research hubs are available. Please submit the request again.")
+    if not isinstance(selected_destinations, list) or not selected_destinations:
+        raise ValueError("Select at least one proposed research hub to continue.")
+
+    def identity(item):
+        if not isinstance(item, dict):
+            return None
+        # Compare complete JSON-safe records, not just names, so coordinates and
+        # verification metadata cannot be changed by the client-side selection.
+        return json.dumps(_json_safe_value(item), sort_keys=True, ensure_ascii=False)
+
+    allowed = {identity(item): item for item in original if identity(item) is not None}
+    selected = []
+    seen = set()
+    for item in selected_destinations:
+        key = identity(item)
+        if key not in allowed:
+            raise ValueError("A selected research hub was not part of the verified preparation result. Please submit the request again.")
+        if key not in seen:
+            selected.append(copy.deepcopy(allowed[key]))
+            seen.add(key)
+    if len(selected) > 2:
+        raise ValueError("A maximum of two research hubs can be selected for this MVP.")
+
+    state: TravellerWorkflowState = {
+        "user_request": prepared_state.get("user_request", ""),
+        "progress_callback": progress_callback,
+        "expected_destination": prepared_state.get("expected_destination"),
+        "origin_city": prepared_state.get("origin_city"),
+        "selected_themes": prepared_state.get("selected_themes") or [],
+        "use_mcp": bool(prepared_state.get("use_mcp")),
+        "use_rag": bool(prepared_state.get("use_rag")),
+        "request_result": copy.deepcopy(prepared_state["request_result"]),
+        "destinations": selected,
+        "skipped": copy.deepcopy(prepared_state.get("skipped", [])),
+        "result": copy.deepcopy(prepared_state.get("result") or {}),
+    }
+    result = copy.deepcopy(state["result"])
+    result["research_destinations"] = copy.deepcopy(selected)
+    result["selected_research_destinations"] = copy.deepcopy(selected)
+    state["result"] = result
+
+    researched = _research_destinations(state)
+    state.update(researched)
+    if state.get("next_step") == "end":
+        return state.get("result", {})
+    enriched = _enrich_access(state)
+    state.update(enriched)
+    knowledge = _retrieve_travel_knowledge(state)
+    state.update(knowledge)
+    planned = _create_itinerary(state)
+    state.update(planned)
+    if state.get("next_step") == "end":
+        return state.get("result", {})
+    routed = _route_and_validate(state)
+    state.update(routed)
+    return state.get("result", {
+        "status": "failed", "stage": "workflow",
+        "error": "The workflow completed without returning a result.", "messages": [],
+    })
 
 _TRAVELLER_GRAPH = None
 

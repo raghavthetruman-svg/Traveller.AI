@@ -474,3 +474,70 @@ class TravellerLangGraphStructureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TravellerWorkflowPreparationTests(unittest.TestCase):
+    """Tests for the two-phase hub-review workflow API."""
+
+    def run_preparation(self, harness):
+        fake_modules = harness.modules()
+        sys.modules.pop(WORKFLOW_MODULE, None)
+        with patch.dict(sys.modules, fake_modules), patch("time.sleep", harness.sleep):
+            workflow = importlib.import_module(WORKFLOW_MODULE)
+            return workflow.prepare_travel_workflow(
+                "Plan a 3-day trip to Switzerland", use_mcp=True, use_rag=True
+            )
+
+    def test_preparation_returns_verified_hubs_without_research(self):
+        harness = WorkflowHarness()
+        preparation = self.run_preparation(harness)
+        self.assertEqual(preparation["status"], "ready_for_hub_review")
+        self.assertEqual(preparation["destinations"], harness.destinations)
+        self.assertEqual(harness.events, ["request", "destination_preparation"])
+        self.assertNotIn("research", harness.events)
+        self.assertNotIn("mcp_research", harness.events)
+
+    def test_preparation_failure_does_not_return_resumable_state(self):
+        harness = WorkflowHarness(preparation_error=RuntimeError("No verified hubs"))
+        preparation = self.run_preparation(harness)
+        self.assertEqual(preparation["status"], "needs_clarification")
+        self.assertIsNone(preparation["prepared_state"])
+        self.assertNotIn("research", harness.events)
+
+    def test_completion_rejects_empty_selection(self):
+        harness = WorkflowHarness()
+        preparation = self.run_preparation(harness)
+        fake_modules = harness.modules()
+        sys.modules.pop(WORKFLOW_MODULE, None)
+        with patch.dict(sys.modules, fake_modules):
+            workflow = importlib.import_module(WORKFLOW_MODULE)
+            with self.assertRaisesRegex(ValueError, "at least one"):
+                workflow.complete_travel_workflow(preparation["prepared_state"], [])
+
+    def test_completion_rejects_hub_not_in_preparation(self):
+        harness = WorkflowHarness()
+        preparation = self.run_preparation(harness)
+        fake_modules = harness.modules()
+        sys.modules.pop(WORKFLOW_MODULE, None)
+        with patch.dict(sys.modules, fake_modules):
+            workflow = importlib.import_module(WORKFLOW_MODULE)
+            tampered = dict(harness.destinations[0], latitude=0.0)
+            with self.assertRaisesRegex(ValueError, "not part of the verified"):
+                workflow.complete_travel_workflow(
+                    preparation["prepared_state"], [tampered]
+                )
+
+    def test_completion_accepts_verified_selection_and_runs_mcp(self):
+        harness = WorkflowHarness()
+        preparation = self.run_preparation(harness)
+        fake_modules = harness.modules()
+        sys.modules.pop(WORKFLOW_MODULE, None)
+        with patch.dict(sys.modules, fake_modules), patch("time.sleep", harness.sleep):
+            workflow = importlib.import_module(WORKFLOW_MODULE)
+            result = workflow.complete_travel_workflow(
+                preparation["prepared_state"], preparation["destinations"]
+            )
+        self.assertEqual(result["status"], "completed")
+        self.assertIn("mcp_research", harness.events)
+        self.assertIn("mcp_enrichment", harness.events)
+        self.assertIn("planner", harness.events)
