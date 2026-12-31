@@ -1,3 +1,12 @@
+test_invalid_country_code_is_rejected_without_network_call (test_countrywide_iconic_discovery_v30.CountrywideIconicDiscoveryTests.test_invalid_country_code_is_rejected_without_network_call) ... ok
+test_provider_failure_is_reported (test_countrywide_iconic_discovery_v30.CountrywideIconicDiscoveryTests.test_provider_failure_is_reported) ... ok
+test_query_uses_country_code_and_country_membership_not_geo_radius (test_countrywide_iconic_discovery_v30.CountrywideIconicDiscoveryTests.test_query_uses_country_code_and_country_membership_not_geo_radius) ... ok
+test_parser_deduplicates_by_wikidata_id_and_keeps_stronger_sitelink_signal (test_countrywide_iconic_discovery_v30.CountrywideIconicParserTests.test_parser_deduplicates_by_wikidata_id_and_keeps_stronger_sitelink_signal) ... ok
+test_parser_marks_candidates_as_countrywide_and_unverified (test_countrywide_iconic_discovery_v30.CountrywideIconicParserTests.test_parser_marks_candidates_as_countrywide_and_unverified) ... ok
+test_parser_rejects_qid_labels_and_invalid_coordinates (test_countrywide_iconic_discovery_v30.CountrywideIconicParserTests.test_parser_rejects_qid_labels_and_invalid_coordinates) ... ok
+test_parser_sorts_by_sitelinks_descending (test_countrywide_iconic_discovery_v30.CountrywideIconicParserTests.test_parser_sorts_by_sitelinks_descending) ... ok
+test_countrywide_provider_failure_does_not_fail_local_research (test_countrywide_iconic_discovery_v30.MultiDestinationIntegrationTests.test_countrywide_provider_failure_does_not_fail_local_research) ... ok
+test_iconic_candidates_remain_separate_from_nearby_routed_results (test_countrywide_iconic_discovery_v30.MultiDestinationIntegrationTests.test_iconic_candidates_remain_separate_from_nearby_routed_results) ... ok
 test_ambiguous_destination (test_destination_agent.TestDestinationAgent.test_ambiguous_destination) ... ok
 test_empty_request (test_destination_agent.TestDestinationAgent.test_empty_request) ... ok
 test_identify_alias (test_destination_agent.TestDestinationAgent.test_identify_alias) ... ok
@@ -165,8 +174,8 @@ test_invalid_top_k_returns_validation_error (test_travel_knowledge_service.TestT
 test_region_cities_requires_destination (test_travel_knowledge_service.TestTravelKnowledgeService.test_region_cities_requires_destination) ... ok
 test_similarity_threshold_filters_results (test_travel_knowledge_service.TestTravelKnowledgeService.test_similarity_threshold_filters_results) ... ok
 test_successful_retrieval (test_travel_knowledge_service.TestTravelKnowledgeService.test_successful_retrieval) ... ok
-test_live_chennai_attractions_retrieval (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_chennai_attractions_retrieval) ... [01/01/27 00:09:07] INFO     No device provided, using cpu         model.py:223
-[01/01/27 00:09:08] INFO     HTTP Request: GET                  _client.py:1085
+test_live_chennai_attractions_retrieval (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_chennai_attractions_retrieval) ... [01/01/27 00:19:51] INFO     No device provided, using cpu         model.py:223
+                    INFO     HTTP Request: GET                  _client.py:1085
                              https://huggingface.co/api/models/                
                              sentence-transformers/all-MiniLM-L                
                              6-v2 "HTTP/1.1 200 OK"                            
@@ -175,6 +184,37 @@ test_live_chennai_attractions_retrieval (test_travel_knowledge_service_live.Test
                              sentence-transformers/all-MiniLM-L6-              
                              v2.                                               
 Testing planner file: D:\vibe_coding\Traveller.AI_MVP\agents\budget_itinerary_agent_v1.py
+Country-wide Wikidata candidates for FR: 1
+
+=================================================================
+TRAVELLER.AI - MULTI-DESTINATION RESEARCH + COUNTRY-WIDE ICONIC DISCOVERY
+=================================================================
+Destinations requested: 1
+
+[1/1] Researching Paris, France
+
+=================================================================
+MULTI-DESTINATION RESEARCH COMPLETED
+=================================================================
+Destinations researched: 1
+Destinations failed: 0
+Places discovered: 1
+Places compared: 1
+
+=================================================================
+TRAVELLER.AI - MULTI-DESTINATION RESEARCH + COUNTRY-WIDE ICONIC DISCOVERY
+=================================================================
+Destinations requested: 1
+
+[1/1] Researching Paris, France
+
+=================================================================
+MULTI-DESTINATION RESEARCH COMPLETED
+=================================================================
+Destinations researched: 1
+Destinations failed: 0
+Places discovered: 1
+Places compared: 1
 Overpass endpoint returned HTTP 502; rotating to the next endpoint.
 Overpass endpoint returned HTTP 502; rotating to the next endpoint.
 Overpass endpoint returned HTTP 502; rotating to the next endpoint.
@@ -200,8 +240,8 @@ Sequential legs unavailable: 1
 Inter-city transfers not calculated: 0
 
 Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]
-Loading weights: 100%|##########| 103/103 [00:00<00:00, 2586.69it/s]
-                    INFO     HTTP Request: GET                  _client.py:1085
+Loading weights: 100%|##########| 103/103 [00:00<00:00, 2672.52it/s]
+[01/01/27 00:19:52] INFO     HTTP Request: GET                  _client.py:1085
                              https://huggingface.co/api/models/                
                              sentence-transformers/all-MiniLM-L                
                              6-v2/tree/main/additional_chat_tem                
@@ -212,7 +252,7 @@ Loading weights: 100%|##########| 103/103 [00:00<00:00, 2586.69it/s]
                              sentence-transformers/all-MiniLM-L                
                              6-v2/tree/main?recursive=true&expa                
                              nd=false "HTTP/1.1 200 OK"                        
-[01/01/27 00:09:09] INFO     HTTP Request: HEAD                 _client.py:1085
+[01/01/27 00:19:53] INFO     HTTP Request: HEAD                 _client.py:1085
                              https://huggingface.co/sentence-tr                
                              ansformers/all-MiniLM-L6-v2/resolv                
                              e/1110a243fdf4706b3f48f1d95db1a4f5                
@@ -226,7 +266,7 @@ Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF
                              downloads.                                        
 
 Batches:   0%|          | 0/1 [00:00<?, ?it/s]
-Batches: 100%|##########| 1/1 [00:00<00:00, 57.30it/s]
+Batches: 100%|##########| 1/1 [00:00<00:00, 79.25it/s]
 ok
 
 LIVE RAG SERVICE RESULT
@@ -250,7 +290,7 @@ Content: Section: Do
 Chennai has several well-known beaches. The Marina Beach in Central Chennai is the second-longest beach in the world after Cox's Bazar in Bangladesh. Chennai is home to Guindy National Park , the smallest national park in India....
 test_live_empty_result_is_successful (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_empty_result_is_successful) ... 
 Batches:   0%|          | 0/1 [00:00<?, ?it/s]
-Batches: 100%|##########| 1/1 [00:00<00:00, 30.48it/s]
+Batches: 100%|##########| 1/1 [00:00<00:00, 33.27it/s]
 ok
 test_keeps_departure_time_without_flexibility (test_travel_request_departure_preferences.DeparturePreferenceTests.test_keeps_departure_time_without_flexibility) ... ok
 test_missing_departure_preference_remains_none (test_travel_request_departure_preferences.DeparturePreferenceTests.test_missing_departure_preference_remains_none) ... ok
@@ -275,7 +315,7 @@ test_overpass_outage_uses_wikidata_fallback (test_travel_research_resilience.Tra
 test_rotates_after_html_response (test_travel_research_resilience.TravelResearchV21OfflineTests.test_rotates_after_html_response) ... ok
 test_rotates_to_next_endpoint_after_retryable_http_error (test_travel_research_resilience.TravelResearchV21OfflineTests.test_rotates_to_next_endpoint_after_retryable_http_error) ... ok
 test_successful_response_is_cached_and_returned_as_copy (test_travel_research_resilience.TravelResearchV21OfflineTests.test_successful_response_is_cached_and_returned_as_copy) ... ok
-test_wikidata_fallback_failure_is_reported_not_as_empty_destination (test_travel_research_resilience.TravelResearchV21OfflineTests.test_wikidata_fallback_failure_is_reported_not_as_empty_destination) ... [01/01/27 00:09:10] INFO     HTTP Request: GET                  _client.py:1025
+test_wikidata_fallback_failure_is_reported_not_as_empty_destination (test_travel_research_resilience.TravelResearchV21OfflineTests.test_wikidata_fallback_failure_is_reported_not_as_empty_destination) ... [01/01/27 00:20:31] INFO     HTTP Request: GET                  _client.py:1025
                              https://en.wikipedia.org/w/api.php                
                              ?action=query&generator=geosearch&                
                              ggscoord=47.0%7C8.0&ggsradius=2500                
@@ -359,7 +399,7 @@ test_successful_workflow_runs_agents_in_order (test_traveller_workflow_offline.T
 test_unmatched_research_failure_does_not_reach_planner (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_unmatched_research_failure_does_not_reach_planner) ... ok
 
 ----------------------------------------------------------------------
-Ran 267 tests in 10.274s
+Ran 276 tests in 82.633s
 
 OK
 Overpass endpoint returned HTTP 502; rotating to the next endpoint.
@@ -367,7 +407,7 @@ Overpass endpoint returned HTTP 502; rotating to the next endpoint.
 Overpass endpoint returned HTTP 502; rotating to the next endpoint.
 
 =================================================================
-TRAVELLER.AI - MULTI-DESTINATION RESEARCH
+TRAVELLER.AI - MULTI-DESTINATION RESEARCH + COUNTRY-WIDE ICONIC DISCOVERY
 =================================================================
 Destinations requested: 2
 
@@ -412,7 +452,7 @@ Authenticated global Overpass provider succeeded: https://api.overpass.ch/v1/int
 Using recently cached OpenStreetMap discovery response.
 
 =================================================================
-TRAVELLER.AI - MULTI-DESTINATION RESEARCH
+TRAVELLER.AI - MULTI-DESTINATION RESEARCH + COUNTRY-WIDE ICONIC DISCOVERY
 =================================================================
 Destinations requested: 2
 

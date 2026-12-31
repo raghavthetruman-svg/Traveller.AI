@@ -373,6 +373,141 @@ def _wikidata_accessibility(type_label: str) -> dict:
     }
 
 
+
+def _parse_countrywide_iconic_wikidata_bindings(payload: dict, country_code: str) -> list:
+    """Parse country-scoped Wikidata candidates without implying local access or routing."""
+    bindings = (payload or {}).get("results", {}).get("bindings", [])
+    places_by_identity = {}
+    for binding in bindings:
+        name = (binding.get("itemLabel", {}).get("value") or "").strip()
+        point = binding.get("location", {}).get("value", "")
+        type_label = (binding.get("typeLabel", {}).get("value") or "").strip()
+        item_uri = binding.get("item", {}).get("value", "")
+        match = re.search(r"Point\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)", point)
+        if not name or re.fullmatch(r"Q\d+", name, flags=re.IGNORECASE) or not match:
+            continue
+        try:
+            place_lon, place_lat = float(match.group(1)), float(match.group(2))
+            sitelinks = int(float(binding.get("sitelinks", {}).get("value", 0) or 0))
+        except (TypeError, ValueError):
+            continue
+        if not (-90 <= place_lat <= 90 and -180 <= place_lon <= 180):
+            continue
+        qid = item_uri.rsplit("/", 1)[-1] if item_uri else None
+        if not qid or not re.fullmatch(r"Q\d+", qid):
+            continue
+        candidate = {
+            "name": name,
+            "category": _wikidata_category(type_label),
+            "accessibility": _wikidata_accessibility(type_label),
+            "latitude": place_lat,
+            "longitude": place_lon,
+            "osm_type": None,
+            "osm_id": None,
+            "tags": {},
+            "data_source": "Wikidata",
+            "wikidata_id": qid,
+            "wikidata_uri": item_uri,
+            "source_type_label": type_label,
+            "country_code": country_code.upper(),
+            "discovery_scope": "countrywide_iconic_candidate",
+            "significance_evidence": {
+                "source": "Wikidata",
+                "sitelinks": sitelinks,
+                "basis": "Country membership and a recognised attraction/heritage/nature class; sitelinks are a visibility signal, not a quality guarantee."
+            },
+            "visitor_access_status": "unverified",
+            "opening_status": "unverified",
+            "seasonal_availability": "unverified",
+            "route_status": "not_calculated",
+            "straight_line_distance_km": None,
+            "source_distance_km": None,
+        }
+        existing = places_by_identity.get(qid)
+        if existing is None or sitelinks > existing.get("significance_evidence", {}).get("sitelinks", 0):
+            places_by_identity[qid] = candidate
+    return sorted(
+        places_by_identity.values(),
+        key=lambda item: (
+            -item["significance_evidence"]["sitelinks"],
+            _wikidata_selection_priority(item),
+            item["name"].casefold()
+        )
+    )
+
+
+def discover_countrywide_iconic_places_wikidata(
+    country_code: str,
+    max_results: int = 100
+) -> list:
+    """Discover notable attraction candidates across a country, not around a city hub.
+
+    Country membership is matched through Wikidata's ISO 3166-1 alpha-2 country
+    code (P297) and the attraction's country property (P17). The output is a
+    separate candidate pool: no route, access, opening or seasonal availability
+    is inferred.
+    """
+    code = str(country_code or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        raise ValueError("country_code must be a two-letter ISO alpha-2 code.")
+    if not isinstance(max_results, int) or not 1 <= max_results <= 200:
+        raise ValueError("max_results must be an integer between 1 and 200.")
+
+    query = f"""
+PREFIX bd: <http://www.bigdata.com/rdf#>
+PREFIX wikibase: <http://wikiba.se/ontology#>
+PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT DISTINCT ?item ?itemLabel ?location ?typeLabel ?sitelinks WHERE {{
+  ?country wdt:P297 "{code}" .
+  ?item wdt:P17 ?country ;
+        wdt:P625 ?location ;
+        wdt:P31 ?instanceType .
+  ?instanceType wdt:P279* ?type .
+  VALUES ?type {{
+    wd:Q570116 wd:Q33506 wd:Q839954 wd:Q23413 wd:Q4989906
+    wd:Q22698 wd:Q207694 wd:Q1007870 wd:Q43501 wd:Q2281788
+    wd:Q34038 wd:Q35509 wd:Q5003624 wd:Q1329623 wd:Q1200957
+    wd:Q39816 wd:Q8502 wd:Q23397 wd:Q12280 wd:Q16560 wd:Q46169
+  }}
+  ?instanceType rdfs:label ?typeLabel .
+  FILTER(LANG(?typeLabel) = "en")
+  ?item wikibase:sitelinks ?sitelinks .
+  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
+}}
+ORDER BY DESC(?sitelinks)
+LIMIT {max_results}
+"""
+    response = httpx.get(
+        WIKIDATA_SPARQL_URL,
+        params={"query": query, "format": "json"},
+        headers={
+            "User-Agent": WIKIDATA_USER_AGENT,
+            "Accept": "application/sparql-results+json"
+        },
+        timeout=WIKIDATA_TIMEOUT_SECONDS
+    )
+    try:
+        response.raise_for_status()
+        payload = response.json()
+    except httpx.HTTPStatusError as error:
+        raise RuntimeError(
+            f"Country-wide Wikidata discovery returned HTTP {response.status_code}."
+        ) from error
+    except ValueError as error:
+        raise RuntimeError("Country-wide Wikidata discovery returned a non-JSON response.") from error
+
+    places = _parse_countrywide_iconic_wikidata_bindings(payload, code)
+    if not places:
+        raise RuntimeError(
+            f"Country-wide Wikidata discovery returned no usable candidates for {code}; "
+            "this does not establish that the country has no iconic attractions."
+        )
+    print(f"Country-wide Wikidata candidates for {code}:", len(places))
+    return places
+
 def discover_nearby_places_wikidata(
     latitude: float,
     longitude: float,
@@ -2074,9 +2209,11 @@ def research_multiple_destinations(
     destination_results = []
     failed_destinations = []
     seen_destinations = set()
+    iconic_candidates_by_country = {}
+    iconic_discovery_warnings = []
 
     print("\n" + "=" * 65)
-    print("TRAVELLER.AI - MULTI-DESTINATION RESEARCH")
+    print("TRAVELLER.AI - MULTI-DESTINATION RESEARCH + COUNTRY-WIDE ICONIC DISCOVERY")
     print("=" * 65)
     print("Destinations requested:", len(destinations))
 
@@ -2179,6 +2316,41 @@ def research_multiple_destinations(
             place["research_country_name"] = country_name
             place["research_country_code"] = destination.get("country_code")
 
+        country_code = str(destination.get("country_code") or "").strip().upper()
+        country_iconic_candidates = []
+        if country_code:
+            if country_code not in iconic_candidates_by_country:
+                try:
+                    iconic_candidates_by_country[country_code] = (
+                        discover_countrywide_iconic_places_wikidata(country_code)
+                    )
+                except Exception as iconic_error:
+                    iconic_candidates_by_country[country_code] = []
+                    iconic_discovery_warnings.append(
+                        f"Country-wide iconic discovery for {country_code} was unavailable: "
+                        f"{type(iconic_error).__name__}: {iconic_error}"
+                    )
+            local_identities = {
+                str(place.get("wikidata_id") or "").upper()
+                for place in result.get("results", [])
+                if place.get("wikidata_id")
+            }
+            local_names = {
+                str(place.get("name") or "").strip().casefold()
+                for place in result.get("results", [])
+                if place.get("name")
+            }
+            for candidate in iconic_candidates_by_country[country_code]:
+                if candidate.get("wikidata_id", "").upper() in local_identities:
+                    continue
+                if candidate.get("name", "").strip().casefold() in local_names:
+                    continue
+                enriched_candidate = dict(candidate)
+                enriched_candidate["research_country_name"] = country_name
+                enriched_candidate["research_country_code"] = country_code
+                enriched_candidate["research_destination_scope"] = "countrywide"
+                country_iconic_candidates.append(enriched_candidate)
+
         destination_results.append({
             "destination": {
                 "name": name.strip(),
@@ -2188,7 +2360,8 @@ def research_multiple_destinations(
                 "latitude": latitude,
                 "longitude": longitude
             },
-            "research": result
+            "research": result,
+            "iconic_candidates": country_iconic_candidates
         })
 
     # An all-failed result is still a valid diagnostic result. Returning it
@@ -2203,6 +2376,14 @@ def research_multiple_destinations(
         total_discovered += research.get("places_discovered", 0)
         total_compared += research.get("places_compared", 0)
         combined_places.extend(research.get("results", []))
+
+    combined_iconic_candidates_by_id = {}
+    for item in destination_results:
+        for candidate in item.get("iconic_candidates", []):
+            qid = candidate.get("wikidata_id")
+            if qid:
+                combined_iconic_candidates_by_id[qid] = candidate
+    combined_iconic_candidates = list(combined_iconic_candidates_by_id.values())
 
     combined_accessibility_summary = {}
     for item in destination_results:
@@ -2239,6 +2420,8 @@ def research_multiple_destinations(
         "destinations_failed": len(failed_destinations),
         "failed_destinations": failed_destinations,
         "destination_results": destination_results,
+        "iconic_candidates": combined_iconic_candidates,
+        "iconic_candidates_discovered_total": len(combined_iconic_candidates),
         "places_discovered_total": total_discovered,
         "places_compared_total": total_compared,
         "accessibility_summary": combined_accessibility_summary,
@@ -2258,7 +2441,7 @@ def research_multiple_destinations(
                 )
                 for item in destination_results
                 if item.get("research", {}).get("place_discovery_provider") == "Wikidata fallback"
-            ]
+            ] + iconic_discovery_warnings
         ),
         "place_discovery_provider": combined_provider_label,
         "routing_provider": "Valhalla",
