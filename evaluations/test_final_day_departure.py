@@ -36,6 +36,36 @@ class FinalDayDepartureTests(unittest.TestCase):
         self.assertEqual(result["return_departure_transfer_minutes"], 45)
         self.assertEqual(result["departure_validation_warnings"], [])
 
+    def test_omitted_return_time_defaults_to_1600_and_is_marked_assumed(self):
+        details = dict(self.trip_details)
+        details.pop("return_departure_time")
+        result = normalise_trip_details({"trip_details": details})
+        self.assertEqual(result["return_departure_time"], "16:00")
+        self.assertEqual(result["return_departure_time_source"], "default_assumption")
+
+    def test_explicit_return_time_is_preserved(self):
+        result = normalise_trip_details({"trip_details": self.trip_details})
+        self.assertEqual(result["return_departure_time"], "18:30")
+        self.assertEqual(result["return_departure_time_source"], "traveller_supplied")
+
+    def test_default_time_does_not_replace_missing_departure_point_or_transfer(self):
+        details = dict(self.trip_details)
+        details.pop("return_departure_time")
+        details["return_departure_point"] = None
+        details["return_departure_transfer_minutes"] = None
+        normalised = normalise_trip_details({"trip_details": details})
+        self.assertEqual(normalised["return_departure_time"], "16:00")
+        self.assertIsNone(_final_day_shopping_window(normalised, "Zurich"))
+
+    def test_default_time_can_be_used_when_other_departure_details_are_complete(self):
+        details = dict(self.trip_details)
+        details.pop("return_departure_time")
+        normalised = normalise_trip_details({"trip_details": details})
+        window = _final_day_shopping_window(normalised, "Zurich")
+        self.assertIsNotNone(window)
+        self.assertEqual(window["departure_time"], "16:00")
+        self.assertEqual(window["departure_time_source"], "default_assumption")
+
     def test_incomplete_departure_details_do_not_enable_final_day_shopping(self):
         details = dict(self.trip_details)
         details["return_departure_transfer_minutes"] = None

@@ -233,7 +233,9 @@ def render_travel_workflow_result(workflow_result):
                     st.write("This day has been left flexible or reserved for departure.")
                 for activity in activities:
                     st.markdown(f"**{activity.get('place_name', 'Planned activity')}**")
-                    if activity.get("time_of_day"):
+                    if activity.get("start_time") and activity.get("end_time"):
+                        st.caption(f"{activity['start_time']}–{activity['end_time']}")
+                    elif activity.get("time_of_day"):
                         st.caption(activity["time_of_day"])
                     if activity.get("activity_description"):
                         st.write(activity["activity_description"])
@@ -799,7 +801,7 @@ with st.container(border=True):
             return_departure_time = st.text_input(
                 "Return departure time (24-hour HH:MM)",
                 placeholder="e.g. 18:30",
-                help="This is your flight/train home, not an inter-city transfer."
+                help="This is your flight/train home, not an inter-city transfer. Leave blank to use the 16:00 local-time planning default."
             )
             return_departure_point = st.text_input(
                 "Airport or station name",
@@ -818,7 +820,7 @@ with st.container(border=True):
                 max_value=360,
                 value=None,
                 step=5,
-                help="Your estimate from the final accommodation/area to the airport or station. Leave blank if you do not know it; Traveller.AI will then keep the final day clear."
+                help="Your estimate from the final accommodation/area to the airport or station. This remains required for final-day shopping/café planning; the 16:00 default does not replace it."
             )
 
         submitted = st.form_submit_button(
@@ -827,16 +829,6 @@ with st.container(border=True):
         )
 
     if submitted:
-        # A newly submitted request invalidates every earlier hub-review state,
-        # even if the new request fails destination preparation.
-        for pending_key in (
-            "travel_pending_preparation", "travel_pending_hubs",
-            "travel_pending_request", "travel_workflow_result",
-        ):
-            st.session_state.pop(pending_key, None)
-        for session_key in list(st.session_state.keys()):
-            if str(session_key).startswith("traveller_hub_"):
-                st.session_state.pop(session_key, None)
 
         if not destination.strip():
             st.warning("Please enter a destination before continuing.")
@@ -874,7 +866,7 @@ with st.container(border=True):
                 f"{date_text}, with a total group budget of INR {int(budget)}, "
                 f"for {int(travellers)} traveller(s). "
                 f"{dietary_text}{theme_text}"
-                + (f"Final return departure: {return_departure_city.strip()} at {return_departure_time.strip()} from {return_departure_point.strip()} ({return_departure_point_type}); estimated transfer {int(return_departure_transfer_minutes)} minutes. " if return_departure_city.strip() and return_departure_time.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else "")
+                + (f"Final return departure: {return_departure_city.strip()} at {return_departure_time.strip() if return_departure_time.strip() else '16:00 (Traveller.AI default assumption)'} from {return_departure_point.strip()} ({return_departure_point_type}); estimated transfer {int(return_departure_transfer_minutes)} minutes. " if return_departure_city.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else "")
                 + "IMPORTANT: Do not extract the starting city as a destination. Do not add any destination that is not in the destination field. "
                 "Please identify and verify the requested destination, research suitable places, and create a realistic day-by-day itinerary. "
                 "Do not invent destination coordinates or claim unverified prices."
@@ -895,7 +887,7 @@ with st.container(border=True):
                 "return_departure_time": return_departure_time.strip() or None,
                 "return_departure_point": return_departure_point.strip() or None,
                 "return_departure_point_type": None if return_departure_point_type == "Not specified" else return_departure_point_type,
-                "return_departure_transfer_minutes": int(return_departure_transfer_minutes) if return_departure_city.strip() and return_departure_time.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else None,
+                "return_departure_transfer_minutes": int(return_departure_transfer_minutes) if return_departure_city.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else None,
                 "user_request_text": user_request,
             }
 
@@ -923,7 +915,7 @@ with st.container(border=True):
                     "return_departure_time": return_departure_time.strip() or None,
                     "return_departure_point": return_departure_point.strip() or None,
                     "return_departure_point_type": None if return_departure_point_type == "Not specified" else return_departure_point_type,
-                    "return_departure_transfer_minutes": int(return_departure_transfer_minutes) if return_departure_city.strip() and return_departure_time.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else None,
+                    "return_departure_transfer_minutes": int(return_departure_transfer_minutes) if return_departure_city.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else None,
                     "budget": {"amount": int(budget), "currency": "INR", "basis": "total"},
                     "travellers": {"adults": int(travellers), "children": None, "infants": None},
                     "preferences": {"dietary": dietary_values, "accommodation": None,
@@ -991,26 +983,22 @@ if pending_preparation:
             st.warning("Please select at least one research hub.")
         else:
             from orchestration.traveller_workflow_langgraph import complete_travel_workflow
-            try:
-                with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
-                    workflow_result = complete_travel_workflow(
-                        prepared_state=pending_preparation,
-                        selected_destinations=selected_hubs,
-                        progress_callback=status_box.write,
-                    )
-                    if workflow_result.get("status") == "completed":
-                        status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
-                    elif workflow_result.get("status") == "needs_clarification":
-                        status_box.update(label="A little more information is needed.", state="complete", expanded=True)
-                    else:
-                        status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
-                st.session_state["travel_workflow_result"] = workflow_result
-                st.session_state.pop("travel_pending_preparation", None)
-                st.session_state.pop("travel_pending_hubs", None)
-                st.session_state.pop("travel_pending_request", None)
-                render_travel_workflow_result(workflow_result)
-            except Exception as error:
-                st.error(f"Could not continue this travel request: {type(error).__name__}: {error}")
+            with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
+                workflow_result = complete_travel_workflow(
+                    prepared_state=pending_preparation,
+                    selected_destinations=selected_hubs,
+                    progress_callback=status_box.write,
+                )
+                if workflow_result.get("status") == "completed":
+                    status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
+                elif workflow_result.get("status") == "needs_clarification":
+                    status_box.update(label="A little more information is needed.", state="complete", expanded=True)
+                else:
+                    status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
+            st.session_state["travel_workflow_result"] = workflow_result
+            st.session_state.pop("travel_pending_preparation", None)
+            st.session_state.pop("travel_pending_hubs", None)
+            render_travel_workflow_result(workflow_result)
 
 
 
