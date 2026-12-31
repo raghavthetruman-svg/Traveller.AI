@@ -229,6 +229,16 @@ def render_travel_workflow_result(workflow_result):
                 heading += f" — {theme}"
             with st.expander(heading, expanded=(day_number == 1)):
                 activities = day.get("activities", []) or []
+                final_plan = day.get("final_day_departure_plan") or {}
+                if final_plan:
+                    departure_source = final_plan.get("departure_time_source")
+                    source_label = "assumed 16:00 departure" if departure_source == "default_assumption" else "departure time supplied by traveller"
+                    st.info(
+                        f"Final-day sightseeing cutoff: **{final_plan.get('sightseeing_cutoff_time')}**. "
+                        f"After this time, begin the return transfer to **{final_plan.get('departure_point')}**. "
+                        f"Departure: {final_plan.get('departure_time')} ({source_label}). "
+                        f"Estimated transfer: {final_plan.get('transfer_minutes')} minutes (traveller-provided estimate; not live-routed)."
+                    )
                 if not activities:
                     st.write("This day has been left flexible or reserved for departure.")
                 for activity in activities:
@@ -251,6 +261,9 @@ def render_travel_workflow_result(workflow_result):
                             f"{route.get('mode', 'route mode')}"
                         )
                     st.divider()
+
+                if day.get("daily_notes"):
+                    st.caption(day["daily_notes"])
 
                 alternatives = day.get("optional_alternatives", []) or []
                 if alternatives:

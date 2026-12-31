@@ -74,25 +74,29 @@ class FinalDayDepartureTests(unittest.TestCase):
     def test_departure_city_must_match_final_researched_city(self):
         self.assertIsNone(_final_day_shopping_window(self.trip_details, "Lucerne"))
 
-    def test_airport_buffer_is_reserved_and_window_is_capped(self):
+    def test_sightseeing_cutoff_is_three_hours_before_explicit_departure(self):
         window = _final_day_shopping_window(self.trip_details, "Zurich")
-        self.assertEqual(window["checkin_buffer_minutes"], 180)
+        self.assertEqual(window["sightseeing_cutoff_time"], "15:30")
+        self.assertEqual(window["transfer_start_time"], "15:30")
         self.assertEqual(window["available_minutes"], 240)
 
-    def test_early_departure_does_not_leave_a_useful_shopping_window(self):
-        details = dict(self.trip_details, return_departure_time="13:00")
-        self.assertIsNone(_final_day_shopping_window(details, "Zurich"))
-
-    def test_station_uses_station_buffer(self):
-        details = dict(
-            self.trip_details,
-            return_departure_time="14:30",
-            return_departure_point="Zurich HB",
-            return_departure_point_type="station",
-        )
+    def test_default_1600_departure_creates_1300_cutoff(self):
+        details = dict(self.trip_details)
+        details.pop("return_departure_time")
         window = _final_day_shopping_window(details, "Zurich")
-        self.assertIsNotNone(window)
-        self.assertEqual(window["checkin_buffer_minutes"], 60)
+        self.assertEqual(window["departure_time"], "16:00")
+        self.assertEqual(window["sightseeing_cutoff_time"], "13:00")
+        self.assertEqual(window["available_minutes"], 240)
+
+    def test_station_departure_also_uses_three_hour_cutoff(self):
+        details = dict(self.trip_details, return_departure_time="14:30",
+                       return_departure_point="Zurich HB", return_departure_point_type="station")
+        window = _final_day_shopping_window(details, "Zurich")
+        self.assertEqual(window["sightseeing_cutoff_time"], "11:30")
+
+    def test_early_departure_does_not_leave_a_useful_shopping_window(self):
+        details = dict(self.trip_details, return_departure_time="10:00")
+        self.assertIsNone(_final_day_shopping_window(details, "Zurich"))
 
     def test_only_researched_shopping_and_food_venues_qualify(self):
         self.assertTrue(_is_final_day_shopping_or_cafe({"tags": {"shop": "mall"}}))
@@ -118,8 +122,10 @@ class FinalDayDepartureTests(unittest.TestCase):
             "days": [
                 {"day": 1, "destination": "Zurich", "activities": [{"place_name": "Museum"}]},
                 {"day": 2, "destination": "Zurich", "activities": [
-                    {"place_name": "Mall", "planned_duration_minutes": 90},
-                    {"place_name": "Cafe", "planned_duration_minutes": 45},
+                    {"place_name": "Mall", "planned_duration_minutes": 90,
+                     "start_time": "09:00", "end_time": "10:30"},
+                    {"place_name": "Cafe", "planned_duration_minutes": 45,
+                     "start_time": "10:45", "end_time": "11:30"},
                 ]},
             ]
         }
@@ -145,6 +151,53 @@ class FinalDayDepartureTests(unittest.TestCase):
         }
         result = validate_itinerary(itinerary, 2, places, trip_details={})
         self.assertEqual(result["days"][1]["activities"], [])
+
+    def test_final_day_activity_ending_after_cutoff_is_removed(self):
+        places = [{"name": "Mall", "research_destination": "Zurich", "tags": {"shop": "mall"}}]
+        itinerary = {"days": [
+            {"day": 1, "destination": "Zurich", "activities": []},
+            {"day": 2, "destination": "Zurich", "activities": [
+                {"place_name": "Mall", "planned_duration_minutes": 90,
+                 "start_time": "12:30", "end_time": "13:30"}
+            ]}
+        ]}
+        result = validate_itinerary(itinerary, 2, places, trip_details={**self.trip_details, "return_departure_time": None})
+        self.assertEqual(result["days"][1]["activities"], [])
+
+    def test_final_day_activity_before_cutoff_is_retained_and_cutoff_is_exposed(self):
+        places = [{"name": "Mall", "research_destination": "Zurich", "tags": {"shop": "mall"}}]
+        details = dict(self.trip_details)
+        details.pop("return_departure_time")
+        itinerary = {"days": [
+            {"day": 1, "destination": "Zurich", "activities": []},
+            {"day": 2, "destination": "Zurich", "activities": [
+                {"place_name": "Mall", "planned_duration_minutes": 90,
+                 "start_time": "10:00", "end_time": "11:30"}
+            ]}
+        ]}
+        result = validate_itinerary(itinerary, 2, places, trip_details=details)
+        self.assertEqual(len(result["days"][1]["activities"]), 1)
+        self.assertEqual(result["days"][1]["final_day_departure_plan"]["sightseeing_cutoff_time"], "13:00")
+
+    def test_three_substantial_attractions_can_be_kept_on_a_normal_day(self):
+        places = [
+            {"name": name, "research_destination": "Zurich", "tags": {"tourism": "museum"}}
+            for name in ("Museum A", "Museum B", "Museum C")
+        ]
+        itinerary = {"days": [
+            {"day": 1, "destination": "Zurich", "activities": [
+                {"place_name": name, "planned_duration_minutes": 60,
+                 "start_time": start, "end_time": end}
+                for name, start, end in (("Museum A", "09:00", "10:00"),
+                                         ("Museum B", "11:00", "12:00"),
+                                         ("Museum C", "13:00", "14:00"))
+            ]},
+            # A separate final day keeps this test focused on an ordinary
+            # sightseeing day rather than the departure-day safety rules.
+            {"day": 2, "destination": "Zurich", "activities": []}
+        ]}
+        result = validate_itinerary(itinerary, 2, places, trip_details={})
+        self.assertEqual(len(result["days"][0]["activities"]), 3)
 
 
 if __name__ == "__main__":
