@@ -26,6 +26,7 @@ from orchestration.traveller_workflow import (
 
 class TravellerWorkflowState(TypedDict, total=False):
     user_request: str
+    workflow_mode: str
     progress_callback: Optional[Callable[[str], None]]
     expected_destination: Optional[str]
     origin_city: Optional[str]
@@ -109,32 +110,41 @@ def _safe_node(function):
 
 
 def _initialise(state: TravellerWorkflowState):
+    """Set the graph entry route for full, prepare-only, or resume execution."""
+    mode = state.get("workflow_mode", "run")
+    if mode not in {"run", "prepare", "complete"}:
+        return {"result": {"status": "failed", "stage": "input_validation",
+                           "error": "Unknown workflow mode.", "messages": []},
+                "next_step": "end"}
+
+    if mode == "complete":
+        request = state.get("user_request")
+        if not isinstance(request, str) or not request.strip():
+            return {"result": {"status": "failed", "stage": "input_validation",
+                               "error": "The prepared travel request is invalid. Please submit it again.",
+                               "messages": []}, "next_step": "end"}
+        result = copy.deepcopy(state.get("result") or {})
+        result["status"] = "running"
+        return {"result": result, "next_step": "research"}
+
     request = state.get("user_request")
     if not isinstance(request, str) or not request.strip():
         return {
             "result": {
-                "status": "failed",
-                "stage": "input_validation",
-                "error": "Please enter a travel request.",
-                "messages": [],
+                "status": "failed", "stage": "input_validation",
+                "error": "Please enter a travel request.", "messages": [],
             },
             "next_step": "end",
         }
     themes = [str(x).strip() for x in (state.get("selected_themes") or []) if str(x).strip()]
     return {
         "result": {
-            "status": "running",
-            "selected_themes": themes,
+            "status": "running", "selected_themes": themes,
             "theme_mode": "balanced" if not themes else "personalised",
-            "stage": "initialising",
-            "messages": [],
-            "errors": [],
-            "travel_request_result": None,
-            "research_result": None,
-            "travel_knowledge_result": None,
-            "plan_result": None,
-            "research_destinations": [],
-            "skipped_destinations": [],
+            "stage": "initialising", "messages": [], "errors": [],
+            "travel_request_result": None, "research_result": None,
+            "travel_knowledge_result": None, "plan_result": None,
+            "research_destinations": [], "skipped_destinations": [],
         },
         "selected_themes": themes,
         "next_step": "request",
@@ -312,6 +322,11 @@ def _prepare_destinations(state: TravellerWorkflowState):
             ],
         })
         return {"result": result, "destinations": destinations, "skipped": skipped, "next_step": "end"}
+    if state.get("workflow_mode") == "prepare":
+        result["status"] = "ready_for_hub_review"
+        result["stage"] = "hub_review"
+        return {"result": result, "destinations": destinations,
+                "skipped": skipped, "next_step": "end"}
     return {"result": result, "destinations": destinations, "skipped": skipped, "next_step": "research"}
 
 
@@ -352,8 +367,9 @@ def _research_destinations(state: TravellerWorkflowState):
             search_radius_metres=25000,
             max_places_per_destination=16,
         )
-    # Retry remains a dedicated, observable graph stage and uses the same
-    # adapter as the initial attempt while preserving the established merge.
+    if not isinstance(initial, dict):
+        raise TypeError(f"Travel Research Agent must return a dictionary; received {type(initial).__name__}.")
+    # Retry uses the same provider adapter and preserves successful first-pass results.
     retry_updates = _stage(
         {**state, "result": updates["result"]},
         "research_retry",
@@ -365,6 +381,8 @@ def _research_destinations(state: TravellerWorkflowState):
         callback=state.get("progress_callback"),
         research_function=research_function,
     )
+    if not isinstance(research_result, dict):
+        raise TypeError(f"Research retry returned {type(research_result).__name__}; expected a dictionary.")
     result = retry_updates["result"]
     result["research_result"] = research_result
     if research_result.get("research_status") != "completed":
@@ -415,6 +433,8 @@ def _enrich_access(state: TravellerWorkflowState):
             "warning": "Nearby infrastructure enrichment failed; visitor access remains unverified.",
             "error": f"{type(error).__name__}: {error}",
         }
+    if not isinstance(research_result, dict):
+        raise TypeError(f"Visitor Access Enrichment must return a dictionary; received {type(research_result).__name__}.")
     result = updates["result"]
     result["research_result"] = research_result
     return {"result": result, "research_result": research_result, "next_step": "planning"}
@@ -529,6 +549,8 @@ def _create_itinerary(state: TravellerWorkflowState):
         research_result=state["research_result"],
         **kwargs,
     )
+    if not isinstance(plan, dict):
+        raise TypeError(f"Budget & Itinerary Planner must return a dictionary; received {type(plan).__name__}.")
     result = updates["result"]
     return {"result": result, "plan_result": plan, "next_step": "routing"}
 
@@ -552,14 +574,19 @@ def _route_and_validate(state: TravellerWorkflowState):
     result.setdefault("messages", []).append("Applying itinerary safety and visitor-access checks.")
     _notify(state.get("progress_callback"), result["messages"][-1])
     plan = apply_pre_route_safety_adjustments(plan)
+    if not isinstance(plan, dict):
+        raise TypeError("Pre-route safety checks returned an invalid itinerary; expected a dictionary.")
 
     result["stage"] = "sequential_routing"
     result["messages"].append("Calculating routes between the selected itinerary stops.")
     _notify(state.get("progress_callback"), result["messages"][-1])
     try:
-        plan = calculate_sequential_itinerary_routes(
+        routed = calculate_sequential_itinerary_routes(
             plan_result=plan, research_result=research
         )
+        if not isinstance(routed, dict):
+            raise TypeError("Sequential routing returned an invalid itinerary.")
+        plan = routed
     except Exception as error:
         plan.setdefault("planning_warnings", []).append(
             "Sequential routing could not be completed: "
@@ -570,10 +597,13 @@ def _route_and_validate(state: TravellerWorkflowState):
     result["messages"].append("Checking transfers between destination cities.")
     _notify(state.get("progress_callback"), result["messages"][-1])
     try:
-        plan = calculate_intercity_transfers(
+        transferred = calculate_intercity_transfers(
             plan_result=plan, research_result=research,
             travel_request_result=request,
         )
+        if not isinstance(transferred, dict):
+            raise TypeError("Intercity transfer calculation returned an invalid itinerary.")
+        plan = transferred
     except Exception as error:
         plan.setdefault("planning_warnings", []).append(
             "Intercity transfer comparison could not be completed: "
@@ -583,7 +613,7 @@ def _route_and_validate(state: TravellerWorkflowState):
     result["stage"] = "route_validation"
     result["messages"].append("Reviewing route burden and itinerary consistency.")
     _notify(state.get("progress_callback"), result["messages"][-1])
-    plan = validate_route_aware_itinerary(
+    validated_plan = validate_route_aware_itinerary(
         plan,
         max_daily_travel_minutes=180,
         max_daily_driving_minutes=150,
@@ -591,6 +621,9 @@ def _route_and_validate(state: TravellerWorkflowState):
             (plan.get("trip_details", {}) or {}).get("return_departure_time")
         ),
     )
+    if not isinstance(validated_plan, dict):
+        raise TypeError("Route validation returned an invalid itinerary; expected a dictionary.")
+    plan = validated_plan
     result.update({
         "status": "completed",
         "stage": "completed",
@@ -608,7 +641,7 @@ def _route_after_node(state: TravellerWorkflowState):
 
 
 def build_traveller_workflow_graph():
-    """Build and compile the multi-stage Traveller.AI StateGraph."""
+    """Compile the single graph used by every Traveller.AI execution mode."""
     graph = StateGraph(TravellerWorkflowState)
     graph.add_node("initialise", _initialise)
     graph.add_node("analyse_request", _analyse_request)
@@ -621,7 +654,7 @@ def build_traveller_workflow_graph():
 
     graph.add_edge(START, "initialise")
     graph.add_conditional_edges("initialise", _route_after_node, {
-        "request": "analyse_request", "end": END,
+        "request": "analyse_request", "research": "research_destinations", "end": END,
     })
     graph.add_conditional_edges("analyse_request", _route_after_node, {
         "destination": "prepare_destinations", "end": END,
@@ -634,14 +667,19 @@ def build_traveller_workflow_graph():
     })
     graph.add_edge("enrich_access", "retrieve_travel_knowledge")
     graph.add_edge("retrieve_travel_knowledge", "create_itinerary")
-    # A planner exception is captured by _safe_node and marks next_step=end.
-    # Do not enter routing/validation unless planning actually succeeded.
     graph.add_conditional_edges("create_itinerary", _route_after_node, {
         "routing": "route_and_validate", "end": END,
     })
     graph.add_edge("route_and_validate", END)
     return graph.compile()
 
+
+def _invoke_graph(state: TravellerWorkflowState) -> dict:
+    """Invoke the shared compiled graph and return its final state."""
+    global _TRAVELLER_GRAPH
+    if _TRAVELLER_GRAPH is None:
+        _TRAVELLER_GRAPH = build_traveller_workflow_graph()
+    return _TRAVELLER_GRAPH.invoke(state)
 
 
 def prepare_travel_workflow(
@@ -655,53 +693,35 @@ def prepare_travel_workflow(
     use_mcp: bool = False,
     use_rag: bool = False,
 ) -> dict:
-    """Validate a request and prepare verified research hubs without researching them.
-
-    The returned preparation payload is intended to remain in Streamlit session state
-    between the hub-review screen and the continuation call.
-    """
-    state: TravellerWorkflowState = {
-        "user_request": user_request,
+    """Run request verification and hub preparation through the shared graph."""
+    initial_state: TravellerWorkflowState = {
+        "workflow_mode": "prepare", "user_request": user_request,
         "progress_callback": progress_callback,
-        "expected_destination": expected_destination,
-        "origin_city": origin_city,
+        "expected_destination": expected_destination, "origin_city": origin_city,
         "selected_themes": selected_themes or [],
         "selected_destination": selected_destination,
         "trip_details_override": trip_details_override,
-        "use_mcp": bool(use_mcp),
-        "use_rag": bool(use_rag),
+        "use_mcp": bool(use_mcp), "use_rag": bool(use_rag),
     }
-    initial = _initialise(state)
-    state.update(initial)
-    if state.get("next_step") == "end":
-        return {"status": "failed", "result": state.get("result", {}), "prepared_state": None}
-    analysed = _analyse_request(state)
-    state.update(analysed)
-    if state.get("next_step") == "end":
-        return {"status": state.get("result", {}).get("status", "failed"),
-                "result": state.get("result", {}), "prepared_state": None}
-    prepared = _prepare_destinations(state)
-    state.update(prepared)
-    result = state.get("result", {})
-    if state.get("next_step") != "research":
-        return {"status": result.get("status", "failed"), "result": result, "prepared_state": None}
+    final_state = _invoke_graph(initial_state)
+    result = final_state.get("result", {})
+    if result.get("status") != "ready_for_hub_review":
+        return {"status": result.get("status", "failed"), "result": result,
+                "prepared_state": None}
 
-    # Keep only the state needed to resume. The callback is supplied afresh when
-    # continuing, avoiding a non-serialisable closure in Streamlit session state.
     payload = {
         "user_request": user_request,
         "expected_destination": expected_destination,
         "origin_city": origin_city,
         "selected_themes": selected_themes or [],
-        "use_mcp": bool(use_mcp),
-        "use_rag": bool(use_rag),
-        "request_result": copy.deepcopy(state["request_result"]),
-        "destinations": copy.deepcopy(state["destinations"]),
-        "skipped": copy.deepcopy(state.get("skipped", [])),
+        "use_mcp": bool(use_mcp), "use_rag": bool(use_rag),
+        "request_result": copy.deepcopy(final_state["request_result"]),
+        "destinations": copy.deepcopy(final_state["destinations"]),
+        "skipped": copy.deepcopy(final_state.get("skipped", [])),
         "result": copy.deepcopy(result),
     }
     return {"status": "ready_for_hub_review", "result": result,
-            "destinations": copy.deepcopy(state["destinations"]),
+            "destinations": copy.deepcopy(final_state["destinations"]),
             "prepared_state": payload}
 
 
@@ -710,11 +730,7 @@ def complete_travel_workflow(
     selected_destinations: list[dict],
     progress_callback: Optional[Callable[[str], None]] = None,
 ) -> dict:
-    """Continue a prepared workflow using only hubs returned by that preparation.
-
-    A selection must be a non-empty subset of the original verified hub records.
-    This prevents the UI from injecting arbitrary names or coordinates.
-    """
+    """Resume the same graph after validating the traveller's hub selection."""
     if not isinstance(prepared_state, dict):
         raise ValueError("The prepared travel request is missing or invalid. Please submit it again.")
     original = prepared_state.get("destinations")
@@ -726,13 +742,10 @@ def complete_travel_workflow(
     def identity(item):
         if not isinstance(item, dict):
             return None
-        # Compare complete JSON-safe records, not just names, so coordinates and
-        # verification metadata cannot be changed by the client-side selection.
         return json.dumps(_json_safe_value(item), sort_keys=True, ensure_ascii=False)
 
     allowed = {identity(item): item for item in original if identity(item) is not None}
-    selected = []
-    seen = set()
+    selected, seen = [], set()
     for item in selected_destinations:
         key = identity(item)
         if key not in allowed:
@@ -743,7 +756,11 @@ def complete_travel_workflow(
     if len(selected) > 2:
         raise ValueError("A maximum of two research hubs can be selected for this MVP.")
 
-    state: TravellerWorkflowState = {
+    result = copy.deepcopy(prepared_state.get("result") or {})
+    result["research_destinations"] = copy.deepcopy(selected)
+    result["selected_research_destinations"] = copy.deepcopy(selected)
+    initial_state: TravellerWorkflowState = {
+        "workflow_mode": "complete",
         "user_request": prepared_state.get("user_request", ""),
         "progress_callback": progress_callback,
         "expected_destination": prepared_state.get("expected_destination"),
@@ -751,31 +768,15 @@ def complete_travel_workflow(
         "selected_themes": prepared_state.get("selected_themes") or [],
         "use_mcp": bool(prepared_state.get("use_mcp")),
         "use_rag": bool(prepared_state.get("use_rag")),
-        "request_result": copy.deepcopy(prepared_state["request_result"]),
+        "request_result": copy.deepcopy(prepared_state.get("request_result")),
         "destinations": selected,
         "skipped": copy.deepcopy(prepared_state.get("skipped", [])),
-        "result": copy.deepcopy(prepared_state.get("result") or {}),
+        "result": result,
     }
-    result = copy.deepcopy(state["result"])
-    result["research_destinations"] = copy.deepcopy(selected)
-    result["selected_research_destinations"] = copy.deepcopy(selected)
-    state["result"] = result
-
-    researched = _research_destinations(state)
-    state.update(researched)
-    if state.get("next_step") == "end":
-        return state.get("result", {})
-    enriched = _enrich_access(state)
-    state.update(enriched)
-    knowledge = _retrieve_travel_knowledge(state)
-    state.update(knowledge)
-    planned = _create_itinerary(state)
-    state.update(planned)
-    if state.get("next_step") == "end":
-        return state.get("result", {})
-    routed = _route_and_validate(state)
-    state.update(routed)
-    return state.get("result", {
+    if not isinstance(initial_state["request_result"], dict):
+        raise ValueError("The prepared request data is invalid. Please submit the request again.")
+    final_state = _invoke_graph(initial_state)
+    return final_state.get("result", {
         "status": "failed", "stage": "workflow",
         "error": "The workflow completed without returning a result.", "messages": [],
     })
@@ -794,25 +795,19 @@ def run_travel_workflow(
     use_mcp: bool = False,
     use_rag: bool = False,
 ) -> dict:
-    """Run the LangGraph workflow using the legacy public function contract."""
-    global _TRAVELLER_GRAPH
-    if _TRAVELLER_GRAPH is None:
-        _TRAVELLER_GRAPH = build_traveller_workflow_graph()
-    initial_state: TravellerWorkflowState = {
-        "user_request": user_request,
+    """Run the complete workflow through the shared compiled LangGraph."""
+    final_state = _invoke_graph({
+        "workflow_mode": "run", "user_request": user_request,
         "progress_callback": progress_callback,
-        "expected_destination": expected_destination,
-        "origin_city": origin_city,
+        "expected_destination": expected_destination, "origin_city": origin_city,
         "selected_themes": selected_themes or [],
         "selected_destination": selected_destination,
         "trip_details_override": trip_details_override,
-        "use_mcp": bool(use_mcp),
-        "use_rag": bool(use_rag),
-    }
-    final_state = _TRAVELLER_GRAPH.invoke(initial_state)
+        "use_mcp": bool(use_mcp), "use_rag": bool(use_rag),
+    })
     return final_state.get("result", {
-        "status": "failed",
-        "stage": "workflow",
+        "status": "failed", "stage": "workflow",
         "error": "LangGraph completed without returning a workflow result.",
         "messages": [],
     })
+

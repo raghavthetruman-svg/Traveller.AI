@@ -827,6 +827,16 @@ with st.container(border=True):
         )
 
     if submitted:
+        # A newly submitted request invalidates every earlier hub-review state,
+        # even if the new request fails destination preparation.
+        for pending_key in (
+            "travel_pending_preparation", "travel_pending_hubs",
+            "travel_pending_request", "travel_workflow_result",
+        ):
+            st.session_state.pop(pending_key, None)
+        for session_key in list(st.session_state.keys()):
+            if str(session_key).startswith("traveller_hub_"):
+                st.session_state.pop(session_key, None)
 
         if not destination.strip():
             st.warning("Please enter a destination before continuing.")
@@ -981,22 +991,26 @@ if pending_preparation:
             st.warning("Please select at least one research hub.")
         else:
             from orchestration.traveller_workflow_langgraph import complete_travel_workflow
-            with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
-                workflow_result = complete_travel_workflow(
-                    prepared_state=pending_preparation,
-                    selected_destinations=selected_hubs,
-                    progress_callback=status_box.write,
-                )
-                if workflow_result.get("status") == "completed":
-                    status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
-                elif workflow_result.get("status") == "needs_clarification":
-                    status_box.update(label="A little more information is needed.", state="complete", expanded=True)
-                else:
-                    status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
-            st.session_state["travel_workflow_result"] = workflow_result
-            st.session_state.pop("travel_pending_preparation", None)
-            st.session_state.pop("travel_pending_hubs", None)
-            render_travel_workflow_result(workflow_result)
+            try:
+                with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
+                    workflow_result = complete_travel_workflow(
+                        prepared_state=pending_preparation,
+                        selected_destinations=selected_hubs,
+                        progress_callback=status_box.write,
+                    )
+                    if workflow_result.get("status") == "completed":
+                        status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
+                    elif workflow_result.get("status") == "needs_clarification":
+                        status_box.update(label="A little more information is needed.", state="complete", expanded=True)
+                    else:
+                        status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
+                st.session_state["travel_workflow_result"] = workflow_result
+                st.session_state.pop("travel_pending_preparation", None)
+                st.session_state.pop("travel_pending_hubs", None)
+                st.session_state.pop("travel_pending_request", None)
+                render_travel_workflow_result(workflow_result)
+            except Exception as error:
+                st.error(f"Could not continue this travel request: {type(error).__name__}: {error}")
 
 
 
