@@ -848,6 +848,16 @@ def discover_nearby_places(
       nwr(around:{radius_metres},{latitude},{longitude})
       [~"^name(:en)?$"~"."]
       ["leisure"~"^(park|garden)$"];
+
+      /* Named shopping destinations and useful retail venues for a short final-day visit. */
+      nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
+      ["shop"~"^(mall|department_store|supermarket|marketplace|clothes|books|gift|general|shopping_centre)$"];
+
+      /* Named cafés and restaurants are researched as real mapped venues, not invented itinerary filler. */
+      nwr(around:{radius_metres},{latitude},{longitude})
+      [~"^name(:en)?$"~"."]
+      ["amenity"~"^(cafe|restaurant|food_court)$"];
     );
 
     out center {MAX_DISCOVERY_CANDIDATES};
@@ -1233,6 +1243,7 @@ def _place_feature_profile(place: dict) -> dict:
     building = value("building")
     man_made = value("man_made")
     religion = value("religion")
+    shop = value("shop")
 
     # Lower tier number means stronger visitor-oriented evidence.
     if tourism == "museum":
@@ -1259,6 +1270,12 @@ def _place_feature_profile(place: dict) -> dict:
         tier, label = 2, "Natural attraction"
     elif leisure in {"park", "garden"}:
         tier, label = 3, "Park or garden"
+    elif shop in {"mall", "department_store", "marketplace", "shopping_centre"}:
+        tier, label = 4, "Shopping destination"
+    elif shop in {"clothes", "books", "gift", "general", "supermarket"}:
+        tier, label = 5, "Retail shop"
+    elif amenity in {"cafe", "restaurant", "food_court"}:
+        tier, label = 4, "Cafe or restaurant"
     elif amenity in {"arts_centre", "theatre"}:
         tier, label = 3, "Arts and culture"
     elif tourism == "viewpoint":
@@ -1291,7 +1308,7 @@ def _place_feature_profile(place: dict) -> dict:
         "access_evidence": access_flag,
         "incidental_feature": incidental,
         "tag_summary": {
-            key: tags[key] for key in ("tourism", "historic", "natural", "leisure", "amenity", "attraction", "building", "man_made", "religion")
+            key: tags[key] for key in ("tourism", "historic", "natural", "leisure", "amenity", "attraction", "building", "man_made", "religion", "shop")
             if tags.get(key) not in (None, "")
         },
     }
@@ -1413,6 +1430,10 @@ def _place_selection_category(place: dict) -> str:
         return "family"
     if label == "park or garden":
         return "outdoors"
+    if label in {"shopping destination", "retail shop"}:
+        return "shopping"
+    if label == "cafe or restaurant":
+        return "food"
     if label == "mapped viewpoint":
         return "viewpoint"
     return "other"

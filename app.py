@@ -237,9 +237,9 @@ def render_travel_workflow_result(workflow_result):
                         st.caption(activity["time_of_day"])
                     if activity.get("activity_description"):
                         st.write(activity["activity_description"])
-                    duration = activity.get("estimated_activity_minutes")
+                    duration = activity.get("estimated_activity_minutes") or activity.get("planned_duration_minutes")
                     if duration:
-                        st.caption(f"Estimated activity time: {duration} minutes")
+                        st.caption(f"Estimated/planned activity time: {duration} minutes")
                     route = activity.get("sequential_route", {}) or {}
                     if route.get("status") == "calculated":
                         st.caption(
@@ -788,6 +788,39 @@ with st.container(border=True):
                 index=0
             )
 
+        st.markdown("**Return journey (optional)**")
+        return_col1, return_col2 = st.columns(2)
+        with return_col1:
+            return_departure_city = st.text_input(
+                "Final departure city",
+                placeholder="e.g. Zurich",
+                help="City you will leave from on the final day."
+            )
+            return_departure_time = st.text_input(
+                "Return departure time (24-hour HH:MM)",
+                placeholder="e.g. 18:30",
+                help="This is your flight/train home, not an inter-city transfer."
+            )
+            return_departure_point = st.text_input(
+                "Airport or station name",
+                placeholder="e.g. Zurich Airport"
+            )
+        with return_col2:
+            return_departure_point_type = st.selectbox(
+                "Departure point type",
+                options=["Not specified", "airport", "station"],
+                index=0,
+                help="Used to preserve a suitable check-in/boarding buffer."
+            )
+            return_departure_transfer_minutes = st.number_input(
+                "Estimated transfer to departure point (minutes)",
+                min_value=0,
+                max_value=360,
+                value=None,
+                step=5,
+                help="Your estimate from the final accommodation/area to the airport or station. Leave blank if you do not know it; Traveller.AI will then keep the final day clear."
+            )
+
         submitted = st.form_submit_button(
             "Plan my journey →",
             use_container_width=True
@@ -831,7 +864,8 @@ with st.container(border=True):
                 f"{date_text}, with a total group budget of INR {int(budget)}, "
                 f"for {int(travellers)} traveller(s). "
                 f"{dietary_text}{theme_text}"
-                "IMPORTANT: Do not extract the starting city as a destination. Do not add any destination that is not in the destination field. "
+                + (f"Final return departure: {return_departure_city.strip()} at {return_departure_time.strip()} from {return_departure_point.strip()} ({return_departure_point_type}); estimated transfer {int(return_departure_transfer_minutes)} minutes. " if return_departure_city.strip() and return_departure_time.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else "")
+                + "IMPORTANT: Do not extract the starting city as a destination. Do not add any destination that is not in the destination field. "
                 "Please identify and verify the requested destination, research suitable places, and create a realistic day-by-day itinerary. "
                 "Do not invent destination coordinates or claim unverified prices."
             )
@@ -847,6 +881,11 @@ with st.container(border=True):
                 "origin_city": origin_city.strip() or None,
                 "dietary_preference": dietary_preference,
                 "selected_themes": selected_themes,
+                "return_departure_city": return_departure_city.strip() or None,
+                "return_departure_time": return_departure_time.strip() or None,
+                "return_departure_point": return_departure_point.strip() or None,
+                "return_departure_point_type": None if return_departure_point_type == "Not specified" else return_departure_point_type,
+                "return_departure_transfer_minutes": int(return_departure_transfer_minutes) if return_departure_city.strip() and return_departure_time.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else None,
                 "user_request_text": user_request,
             }
 
@@ -870,6 +909,11 @@ with st.container(border=True):
                     "start_date": travel_start_date.isoformat() if travel_start_date else None,
                     "end_date": travel_end_date.isoformat() if travel_end_date else None,
                     "origin_city": origin_city.strip() or None,
+                    "return_departure_city": return_departure_city.strip() or None,
+                    "return_departure_time": return_departure_time.strip() or None,
+                    "return_departure_point": return_departure_point.strip() or None,
+                    "return_departure_point_type": None if return_departure_point_type == "Not specified" else return_departure_point_type,
+                    "return_departure_transfer_minutes": int(return_departure_transfer_minutes) if return_departure_city.strip() and return_departure_time.strip() and return_departure_point.strip() and return_departure_point_type != "Not specified" and return_departure_transfer_minutes is not None else None,
                     "budget": {"amount": int(budget), "currency": "INR", "basis": "total"},
                     "travellers": {"adults": int(travellers), "children": None, "infants": None},
                     "preferences": {"dietary": dietary_values, "accommodation": None,

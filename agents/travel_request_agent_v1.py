@@ -114,6 +114,11 @@ Return ONLY one valid JSON object using this structure:
         "origin_city": null,
         "departure_time": null,
         "departure_time_flexibility_minutes": null,
+        "return_departure_city": null,
+        "return_departure_time": null,
+        "return_departure_point": null,
+        "return_departure_point_type": null,
+        "return_departure_transfer_minutes": null,
         "budget": {
             "amount": 200000,
             "currency": "INR",
@@ -191,6 +196,9 @@ DEPARTURE PREFERENCE
 28. Extract a requested inter-city departure time only when explicitly stated, using 24-hour HH:MM format.
 29. Extract departure_time_flexibility_minutes as an integer from 0 to 180 when explicitly stated; otherwise use null.
 30. Do not confuse an inter-city transfer time with the international arrival or departure flight time.
+31. Extract return_departure_city, return_departure_time, return_departure_point and return_departure_point_type only when explicitly stated.
+32. Extract return_departure_transfer_minutes only when the traveller explicitly provides an estimated transfer duration from their final accommodation/area to the departure point.
+33. These return-trip fields are separate from the inter-city departure_time field.
 
 GENERAL
 31. Use null for missing individual values.
@@ -589,6 +597,45 @@ def normalise_trip_details(extraction, trip_details_override=None):
     if departure_time is None:
         departure_time_flexibility_minutes = None
 
+    # Optional final-day return details have their own warnings. Missing or
+    # malformed optional details must not block the main trip-planning workflow.
+    final_day_validation_warnings = []
+    return_departure_city = details.get("return_departure_city")
+    return_departure_city = return_departure_city.strip() if isinstance(return_departure_city, str) and return_departure_city.strip() else None
+
+    return_departure_time = details.get("return_departure_time")
+    if return_departure_time is not None:
+        if not isinstance(return_departure_time, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", return_departure_time.strip()):
+            final_day_validation_warnings.append("The final return departure time must use 24-hour HH:MM format.")
+            return_departure_time = None
+        else:
+            return_departure_time = return_departure_time.strip()
+
+    return_departure_point = details.get("return_departure_point")
+    return_departure_point = return_departure_point.strip() if isinstance(return_departure_point, str) and return_departure_point.strip() else None
+
+    return_departure_point_type = details.get("return_departure_point_type")
+    if return_departure_point_type not in {"airport", "station"}:
+        return_departure_point_type = None
+
+    return_departure_transfer_minutes = details.get("return_departure_transfer_minutes")
+    if return_departure_transfer_minutes is not None and (
+        isinstance(return_departure_transfer_minutes, bool)
+        or not isinstance(return_departure_transfer_minutes, int)
+        or not 0 <= return_departure_transfer_minutes <= 360
+    ):
+        final_day_validation_warnings.append("The estimated final transfer duration must be a whole number from 0 to 360 minutes.")
+        return_departure_transfer_minutes = None
+
+    # Do not permit a partial set of details to be mistaken for a usable departure plan.
+    if not return_departure_time:
+        return_departure_city = None
+        return_departure_point = None
+        return_departure_point_type = None
+        return_departure_transfer_minutes = None
+    elif not (return_departure_city and return_departure_point and return_departure_point_type and return_departure_transfer_minutes is not None):
+        final_day_validation_warnings.append("Final-day shopping will be skipped unless the return departure city, time, airport/station, point type and estimated transfer duration are all supplied.")
+
     # Budget validation
     budget = details.get("budget")
 
@@ -690,6 +737,12 @@ def normalise_trip_details(extraction, trip_details_override=None):
         "origin_city": origin_city,
         "departure_time": departure_time,
         "departure_time_flexibility_minutes": departure_time_flexibility_minutes,
+        "return_departure_city": return_departure_city,
+        "return_departure_time": return_departure_time,
+        "return_departure_point": return_departure_point,
+        "return_departure_point_type": return_departure_point_type,
+        "return_departure_transfer_minutes": return_departure_transfer_minutes,
+        "final_day_validation_warnings": final_day_validation_warnings,
         "departure_validation_warnings": departure_validation_warnings,
         "budget": {
             "amount": amount,
