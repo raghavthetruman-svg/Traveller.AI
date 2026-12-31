@@ -1420,6 +1420,14 @@ def create_travel_plan(
                 + ", ".join(missing_categories)
             )
 
+    # Step 2A: Conservatively evaluate country-wide iconic candidates.
+    # This is a screening/reporting step only: un-routed candidates must not
+    # enter the LLM's schedulable attraction inventory.
+    from agents.iconic_candidate_evaluator import evaluate_countrywide_iconic_candidates
+    iconic_candidate_evaluation = evaluate_countrywide_iconic_candidates(
+        research_result, duration_days=trip_details.get("duration_days")
+    )
+
     # Step 3: Prepare and screen attraction information.
     research_places = prepare_research_places(
         research_result
@@ -1610,6 +1618,7 @@ def create_travel_plan(
             "note": "No dietary preference was supplied in the travel request."
         }
 
+    additional_warnings.extend(iconic_candidate_evaluation.get("warnings", []))
     final_warnings = normalise_planning_warnings(
         itinerary["planning_warnings"] + additional_warnings,
         budget_allocation
@@ -1629,6 +1638,7 @@ def create_travel_plan(
         "dietary_planning": dietary_planning,
         "planning_warnings": final_warnings,
         "excluded_attractions": excluded_attractions,
+        "iconic_candidate_evaluation": iconic_candidate_evaluation,
         # Internal screened inventory used by deterministic post-safety reallocation.
         # This is not a new source of facts; it preserves the Research Agent evidence.
         "_planner_research_inventory": research_places,
