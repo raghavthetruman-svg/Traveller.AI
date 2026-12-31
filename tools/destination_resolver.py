@@ -463,6 +463,83 @@ def search_country_hubs(country_code: str, limit: int = 8, min_population: int =
     return [{"entity_type": "city", **dict(zip(columns, row))} for row in rows]
 
 
+def _search_geographic_hub_candidates(
+    country_code: str,
+    admin1_code: str | None = None,
+    limit: int = 12,
+    min_population: int = 10000,
+):
+    """Return populated-place representatives from distinct geographic grid cells.
+
+    GeoNames coordinates are used as supplied. A one-degree latitude/longitude
+    grid is only a candidate-diversification mechanism; it is not a claim about
+    attraction coverage or travel-time accessibility. The most populous eligible
+    settlement in each occupied cell represents that cell.
+    """
+    if not isinstance(country_code, str) or len(country_code.strip()) != 2:
+        return []
+
+    safe_limit = min(max(int(limit), 1), 50)
+    params: list[object] = [country_code.strip().upper(), max(0, int(min_population))]
+    region_filter = ""
+    if admin1_code:
+        region_filter = " AND p.admin1_code=%s"
+        params.append(admin1_code.split('.', 1)[-1])
+
+    query = f"""
+        WITH eligible_places AS (
+            SELECT p.geoname_id, p.name, p.ascii_name, p.country_code,
+                   p.feature_class, p.feature_code, p.admin1_code, p.population,
+                   p.latitude, p.longitude, c.country_name,
+                   FLOOR(p.latitude)::integer AS latitude_cell,
+                   FLOOR(p.longitude)::integer AS longitude_cell
+            FROM geo.places p
+            LEFT JOIN geo.countries c ON UPPER(c.country_code)=UPPER(p.country_code)
+            WHERE UPPER(p.country_code)=UPPER(%s)
+              AND p.feature_class='P'
+              AND p.latitude IS NOT NULL AND p.longitude IS NOT NULL
+              AND COALESCE(p.population,0) >= %s
+              {region_filter}
+        ), representatives AS (
+            SELECT DISTINCT ON (latitude_cell, longitude_cell) *
+            FROM eligible_places
+            ORDER BY latitude_cell, longitude_cell, population DESC NULLS LAST, geoname_id
+        )
+        SELECT geoname_id, name, ascii_name, country_code, feature_class,
+               feature_code, admin1_code, population, latitude, longitude, country_name
+        FROM representatives
+        ORDER BY population DESC NULLS LAST, geoname_id
+        LIMIT %s
+    """
+    params.append(safe_limit)
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(query, params)
+            columns = [column.name for column in cursor.description]
+            rows = cursor.fetchall()
+    return [{"entity_type": "city", **dict(zip(columns, row))} for row in rows]
+
+
+def search_region_geographic_hubs(
+    admin1_code: str, country_code: str, limit: int = 12, min_population: int = 10000
+):
+    """Return geographically distributed populated-place candidates in a region."""
+    if not admin1_code:
+        return []
+    return _search_geographic_hub_candidates(
+        country_code, admin1_code=admin1_code, limit=limit, min_population=min_population
+    )
+
+
+def search_country_geographic_hubs(
+    country_code: str, limit: int = 12, min_population: int = 50000
+):
+    """Return geographically distributed populated-place candidates in a country."""
+    return _search_geographic_hub_candidates(
+        country_code, limit=limit, min_population=min_population
+    )
+
+
 # =========================================================
 # 8. DESTINATION AUTOCOMPLETE (COUNTRIES, REGIONS, PLACES)
 # =========================================================
