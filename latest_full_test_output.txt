@@ -1,0 +1,421 @@
+test_ambiguous_destination (test_destination_agent.TestDestinationAgent.test_ambiguous_destination) ... ok
+test_empty_request (test_destination_agent.TestDestinationAgent.test_empty_request) ... ok
+test_identify_alias (test_destination_agent.TestDestinationAgent.test_identify_alias) ... ok
+test_identify_city (test_destination_agent.TestDestinationAgent.test_identify_city) ... ok
+test_identify_country (test_destination_agent.TestDestinationAgent.test_identify_country) ... ok
+test_identify_multiple_cities (test_destination_agent.TestDestinationAgent.test_identify_multiple_cities) ... ok
+test_invalid_input_type (test_destination_agent.TestDestinationAgent.test_invalid_input_type) ... ok
+test_multiple_countries (test_destination_agent.TestDestinationAgent.test_multiple_countries) ... ok
+test_unknown_destination (test_destination_agent.TestDestinationAgent.test_unknown_destination) ... ok
+test_ambiguous_global_city_does_not_receive_guessed_country (test_destination_identity_offline.DestinationAgentOfflineTests.test_ambiguous_global_city_does_not_receive_guessed_country) ... ok
+test_city_context_alone_verifies_and_propagates_country_name (test_destination_identity_offline.DestinationAgentOfflineTests.test_city_context_alone_verifies_and_propagates_country_name) ... ok
+test_country_count_is_distinct_not_repeated_for_each_city (test_destination_identity_offline.DestinationAgentOfflineTests.test_country_count_is_distinct_not_repeated_for_each_city) ... ok
+test_decimal_values_remain_json_serializable (test_destination_identity_offline.DestinationAgentOfflineTests.test_decimal_values_remain_json_serializable) ... ok
+test_extraction_validation_deduplicates_and_rejects_invalid_types (test_destination_identity_offline.DestinationAgentOfflineTests.test_extraction_validation_deduplicates_and_rejects_invalid_types) ... ok
+test_one_explicit_country_is_applied_to_cities_without_context (test_destination_identity_offline.DestinationAgentOfflineTests.test_one_explicit_country_is_applied_to_cities_without_context) ... ok
+test_repeated_city_context_is_verified_only_once (test_destination_identity_offline.DestinationAgentOfflineTests.test_repeated_city_context_is_verified_only_once) ... ok
+test_unverified_explicit_context_does_not_trigger_global_city_search (test_destination_identity_offline.DestinationAgentOfflineTests.test_unverified_explicit_context_does_not_trigger_global_city_search) ... ok
+test_verified_context_fills_missing_country_name_from_city_match (test_destination_identity_offline.DestinationAgentOfflineTests.test_verified_context_fills_missing_country_name_from_city_match) ... ok
+test_city_lookup_joins_country_table_and_returns_country_name (test_destination_identity_offline.DestinationResolverOfflineTests.test_city_lookup_joins_country_table_and_returns_country_name) ... ok
+test_city_lookup_keeps_place_when_country_name_is_null (test_destination_identity_offline.DestinationResolverOfflineTests.test_city_lookup_keeps_place_when_country_name_is_null) ... ok
+test_country_first_resolution_is_preserved (test_destination_identity_offline.DestinationResolverOfflineTests.test_country_first_resolution_is_preserved) ... ok
+test_invalid_country_code_is_rejected (test_destination_identity_offline.DestinationResolverOfflineTests.test_invalid_country_code_is_rejected) ... ok
+test_country_context_for_requested_cities_is_allowed (test_destination_integrity.DestinationIntegrityTests.test_country_context_for_requested_cities_is_allowed) ... ok
+test_country_only_expected_destination_is_allowed (test_destination_integrity.DestinationIntegrityTests.test_country_only_expected_destination_is_allowed) ... ok
+test_origin_substitution_is_rejected (test_destination_integrity.DestinationIntegrityTests.test_origin_substitution_is_rejected) ... ok
+test_unrequested_extra_place_is_rejected (test_destination_integrity.DestinationIntegrityTests.test_unrequested_extra_place_is_rejected) ... ok
+test_ambiguous_destination_is_not_guessed (test_explicit_destination_recovery.ExplicitDestinationRecoveryTests.test_ambiguous_destination_is_not_guessed) ... ok
+test_goa_recovers_as_unique_admin_region (test_explicit_destination_recovery.ExplicitDestinationRecoveryTests.test_goa_recovers_as_unique_admin_region) ... ok
+test_nonempty_llm_extraction_is_never_overwritten (test_explicit_destination_recovery.ExplicitDestinationRecoveryTests.test_nonempty_llm_extraction_is_never_overwritten) ... ok
+test_default_1600_departure_creates_1300_cutoff (test_final_day_departure.FinalDayDepartureTests.test_default_1600_departure_creates_1300_cutoff) ... ok
+test_default_time_can_be_used_when_other_departure_details_are_complete (test_final_day_departure.FinalDayDepartureTests.test_default_time_can_be_used_when_other_departure_details_are_complete) ... ok
+test_default_time_does_not_replace_missing_departure_point_or_transfer (test_final_day_departure.FinalDayDepartureTests.test_default_time_does_not_replace_missing_departure_point_or_transfer) ... ok
+test_departure_city_must_match_final_researched_city (test_final_day_departure.FinalDayDepartureTests.test_departure_city_must_match_final_researched_city) ... ok
+test_early_departure_does_not_leave_a_useful_shopping_window (test_final_day_departure.FinalDayDepartureTests.test_early_departure_does_not_leave_a_useful_shopping_window) ... ok
+test_explicit_return_time_is_preserved (test_final_day_departure.FinalDayDepartureTests.test_explicit_return_time_is_preserved) ... ok
+test_final_day_activity_before_cutoff_is_retained_and_cutoff_is_exposed (test_final_day_departure.FinalDayDepartureTests.test_final_day_activity_before_cutoff_is_retained_and_cutoff_is_exposed) ... ok
+test_final_day_activity_ending_after_cutoff_is_removed (test_final_day_departure.FinalDayDepartureTests.test_final_day_activity_ending_after_cutoff_is_removed) ... ok
+test_final_day_is_cleared_when_departure_details_are_missing (test_final_day_departure.FinalDayDepartureTests.test_final_day_is_cleared_when_departure_details_are_missing) ... ok
+test_final_day_keeps_only_researched_shopping_and_cafe_within_window (test_final_day_departure.FinalDayDepartureTests.test_final_day_keeps_only_researched_shopping_and_cafe_within_window) ... ok
+test_incomplete_departure_details_do_not_enable_final_day_shopping (test_final_day_departure.FinalDayDepartureTests.test_incomplete_departure_details_do_not_enable_final_day_shopping) ... ok
+test_omitted_return_time_defaults_to_1600_and_is_marked_assumed (test_final_day_departure.FinalDayDepartureTests.test_omitted_return_time_defaults_to_1600_and_is_marked_assumed) ... ok
+test_only_researched_shopping_and_food_venues_qualify (test_final_day_departure.FinalDayDepartureTests.test_only_researched_shopping_and_food_venues_qualify) ... ok
+test_request_normalisation_keeps_intercity_and_return_times_separate (test_final_day_departure.FinalDayDepartureTests.test_request_normalisation_keeps_intercity_and_return_times_separate) ... ok
+test_research_agent_assigns_distinct_shopping_and_food_categories (test_final_day_departure.FinalDayDepartureTests.test_research_agent_assigns_distinct_shopping_and_food_categories) ... ok
+test_sightseeing_cutoff_is_three_hours_before_explicit_departure (test_final_day_departure.FinalDayDepartureTests.test_sightseeing_cutoff_is_three_hours_before_explicit_departure) ... ok
+test_station_departure_also_uses_three_hour_cutoff (test_final_day_departure.FinalDayDepartureTests.test_station_departure_also_uses_three_hour_cutoff) ... ok
+test_three_substantial_attractions_can_be_kept_on_a_normal_day (test_final_day_departure.FinalDayDepartureTests.test_three_substantial_attractions_can_be_kept_on_a_normal_day) ... ok
+test_candidate_pools_are_merged_and_deduplicated (test_hybrid_hubs.HybridHubTests.test_candidate_pools_are_merged_and_deduplicated) ... ok
+test_country_builder_combines_both_candidate_pools (test_hybrid_hubs.HybridHubTests.test_country_builder_combines_both_candidate_pools) ... ok
+test_geographic_candidate_can_be_selected_over_nearby_population_candidate (test_hybrid_hubs.HybridHubTests.test_geographic_candidate_can_be_selected_over_nearby_population_candidate) ... ok
+test_region_builder_combines_both_candidate_pools (test_hybrid_hubs.HybridHubTests.test_region_builder_combines_both_candidate_pools) ... ok
+test_mcp_enrichment_failure_preserves_research_and_continues (test_mcp_langgraph_integration.MCPWorkflowIntegrationTests.test_mcp_enrichment_failure_preserves_research_and_continues) ... ok
+test_mcp_research_and_enrichment_are_used_in_successful_workflow (test_mcp_langgraph_integration.MCPWorkflowIntegrationTests.test_mcp_research_and_enrichment_are_used_in_successful_workflow) ... ok
+test_mcp_research_failure_stops_before_planning (test_mcp_langgraph_integration.MCPWorkflowIntegrationTests.test_mcp_research_failure_stops_before_planning) ... ok
+test_destination_search_calls_existing_resolver (test_mcp_server_tools.MCPServerToolAdapterTests.test_destination_search_calls_existing_resolver) ... ok
+test_destination_search_validates_country_code (test_mcp_server_tools.MCPServerToolAdapterTests.test_destination_search_validates_country_code) ... ok
+test_destination_search_validates_empty_name (test_mcp_server_tools.MCPServerToolAdapterTests.test_destination_search_validates_empty_name) ... ok
+test_enrichment_calls_existing_agent (test_mcp_server_tools.MCPServerToolAdapterTests.test_enrichment_calls_existing_agent) ... ok
+test_enrichment_rejects_invalid_json (test_mcp_server_tools.MCPServerToolAdapterTests.test_enrichment_rejects_invalid_json) ... ok
+test_enrichment_requires_results_list (test_mcp_server_tools.MCPServerToolAdapterTests.test_enrichment_requires_results_list) ... ok
+test_multi_research_calls_existing_aggregator (test_mcp_server_tools.MCPServerToolAdapterTests.test_multi_research_calls_existing_aggregator) ... ok
+test_multi_research_validates_destination_coordinates (test_mcp_server_tools.MCPServerToolAdapterTests.test_multi_research_validates_destination_coordinates) ... ok
+test_research_calls_existing_agent (test_mcp_server_tools.MCPServerToolAdapterTests.test_research_calls_existing_agent) ... ok
+test_research_validates_coordinates (test_mcp_server_tools.MCPServerToolAdapterTests.test_research_validates_coordinates) ... ok
+test_budget_explicitly_excludes_unverified_market_prices (test_one_go_quality_fixes.OneGoFixTests.test_budget_explicitly_excludes_unverified_market_prices) ... ok
+test_date_range_mismatch_is_flagged_without_silently_changing_duration (test_one_go_quality_fixes.OneGoFixTests.test_date_range_mismatch_is_flagged_without_silently_changing_duration) ... ok
+test_departure_day_never_filled (test_one_go_quality_fixes.OneGoFixTests.test_departure_day_never_filled) ... ok
+test_future_timetable_horizon_is_classified_without_claiming_no_service (test_one_go_quality_fixes.OneGoFixTests.test_future_timetable_horizon_is_classified_without_claiming_no_service) ... ok
+test_matching_inclusive_date_range_passes (test_one_go_quality_fixes.OneGoFixTests.test_matching_inclusive_date_range_passes) ... ok
+test_mountain_and_unclassified_viewpoint_are_not_auto_scheduled (test_one_go_quality_fixes.OneGoFixTests.test_mountain_and_unclassified_viewpoint_are_not_auto_scheduled) ... ok
+test_provisional_city_candidate_is_never_upgraded_to_confirmed_access (test_one_go_quality_fixes.OneGoFixTests.test_provisional_city_candidate_is_never_upgraded_to_confirmed_access) ... ok
+test_provisional_tagged_city_poi_can_fill_empty_non_departure_day (test_one_go_quality_fixes.OneGoFixTests.test_provisional_tagged_city_poi_can_fill_empty_non_departure_day) ... ok
+test_research_preparation_preserves_osm_tags_and_enrichment (test_one_go_quality_fixes.OneGoFixTests.test_research_preparation_preserves_osm_tags_and_enrichment) ... ok
+test_research_prioritises_museums_over_peaks (test_one_go_quality_fixes.OneGoFixTests.test_research_prioritises_museums_over_peaks) ... ok
+test_retry_runner_respects_reported_provider_cooldown (test_one_go_quality_fixes.OneGoFixTests.test_retry_runner_respects_reported_provider_cooldown) ... ok
+test_route_validator_explains_future_timetable_horizon (test_one_go_quality_fixes.OneGoFixTests.test_route_validator_explains_future_timetable_horizon) ... ok
+test_unknown_activity_durations_remain_unknown (test_one_go_quality_fixes.OneGoFixTests.test_unknown_activity_durations_remain_unknown) ... ok
+test_enabled_hosted_provider_uses_api_key_header (test_overpass_ch_enrichment.HostedOverpassEnrichmentTests.test_enabled_hosted_provider_uses_api_key_header) ... ok
+test_hosted_provider_disabled_does_not_send_key (test_overpass_ch_enrichment.HostedOverpassEnrichmentTests.test_hosted_provider_disabled_does_not_send_key) ... ok
+test_all_endpoint_failures_trigger_provider_wide_cooldown (test_overpass_fast_fail_offline.OverpassFastFailTests.test_all_endpoint_failures_trigger_provider_wide_cooldown) ... ok
+test_retryable_failure_rotates_and_passes_bounded_timeout (test_overpass_fast_fail_offline.OverpassFastFailTests.test_retryable_failure_rotates_and_passes_bounded_timeout) ... ok
+test_successful_cache_remains_available_during_provider_cooldown (test_overpass_fast_fail_offline.OverpassFastFailTests.test_successful_cache_remains_available_during_provider_cooldown) ... ok
+test_timeout_is_bounded_to_15_seconds (test_overpass_fast_fail_offline.OverpassFastFailTests.test_timeout_is_bounded_to_15_seconds) ... ok
+test_country_context_does_not_expand_when_city_is_explicit (test_region_and_flexible_dates.CountryHubBuilderTests.test_country_context_does_not_expand_when_city_is_explicit) ... ok
+test_country_only_request_expands_to_at_most_two_verified_populated_hubs (test_region_and_flexible_dates.CountryHubBuilderTests.test_country_only_request_expands_to_at_most_two_verified_populated_hubs) ... ok
+test_country_with_no_hubs_fails_without_fabricating_coordinates (test_region_and_flexible_dates.CountryHubBuilderTests.test_country_with_no_hubs_fails_without_fabricating_coordinates) ... ok
+test_more_than_two_explicit_cities_requires_clarification_not_silent_truncation (test_region_and_flexible_dates.CountryHubBuilderTests.test_more_than_two_explicit_cities_requires_clarification_not_silent_truncation) ... ok
+test_mvp_region_expansion_is_limited_to_two_population_ranked_hubs (test_region_and_flexible_dates.RegionalHubBuilderTests.test_mvp_region_expansion_is_limited_to_two_population_ranked_hubs) ... ok
+test_region_with_no_real_hubs_fails_without_fabricating_coordinates (test_region_and_flexible_dates.RegionalHubBuilderTests.test_region_with_no_real_hubs_fails_without_fabricating_coordinates) ... ok
+test_duration_only_request_does_not_require_dates (test_region_and_flexible_dates_1.FlexibleDateTests.test_duration_only_request_does_not_require_dates) ... ok
+test_region_with_no_real_hubs_fails_without_fabricating_coordinates (test_region_and_flexible_dates_1.RegionalHubBuilderTests.test_region_with_no_real_hubs_fails_without_fabricating_coordinates) ... ok
+test_verified_region_expands_to_database_hubs_not_centroid (test_region_and_flexible_dates_1.RegionalHubBuilderTests.test_verified_region_expands_to_database_hubs_not_centroid) ... ok
+test_artwork_and_statue_remain_lower_priority_candidates (test_research_agent_quality_v26.ResearchQualityV26Tests.test_artwork_and_statue_remain_lower_priority_candidates) ... ok
+test_established_historic_site_outranks_peak (test_research_agent_quality_v26.ResearchQualityV26Tests.test_established_historic_site_outranks_peak) ... ok
+test_explicitly_restricted_access_is_penalised (test_research_agent_quality_v26.ResearchQualityV26Tests.test_explicitly_restricted_access_is_penalised) ... ok
+test_feature_profile_does_not_claim_access_for_unknown_tags (test_research_agent_quality_v26.ResearchQualityV26Tests.test_feature_profile_does_not_claim_access_for_unknown_tags) ... ok
+test_generic_category_does_not_override_specific_osm_tags (test_research_agent_quality_v26.ResearchQualityV26Tests.test_generic_category_does_not_override_specific_osm_tags) ... ok
+test_mapped_viewpoint_is_not_promoted_to_museum_tier (test_research_agent_quality_v26.ResearchQualityV26Tests.test_mapped_viewpoint_is_not_promoted_to_museum_tier) ... ok
+test_museum_outranks_generic_tourist_attraction (test_research_agent_quality_v26.ResearchQualityV26Tests.test_museum_outranks_generic_tourist_attraction) ... ok
+test_discovery_pool_is_not_tied_to_eight_place_shortlist (test_research_agent_quality_v27.ResearchQualityV27Tests.test_discovery_pool_is_not_tied_to_eight_place_shortlist) ... ok
+test_diverse_shortlist_includes_nature_and_culture (test_research_agent_quality_v27.ResearchQualityV27Tests.test_diverse_shortlist_includes_nature_and_culture) ... ok
+test_existing_beach_and_religious_profiles_are_preserved (test_research_agent_quality_v27.ResearchQualityV27Tests.test_existing_beach_and_religious_profiles_are_preserved) ... ok
+test_same_category_fills_remaining_slots_by_relevance (test_research_agent_quality_v27.ResearchQualityV27Tests.test_same_category_fills_remaining_slots_by_relevance) ... ok
+test_shortlist_never_exceeds_requested_maximum (test_research_agent_quality_v27.ResearchQualityV27Tests.test_shortlist_never_exceeds_requested_maximum) ... ok
+test_discovery_pool_is_increased_to_200 (test_research_agent_quality_v28.ResearchQualityV28Tests.test_discovery_pool_is_increased_to_200) ... ok
+test_man_made_bridge_is_recognised (test_research_agent_quality_v28.ResearchQualityV28Tests.test_man_made_bridge_is_recognised) ... ok
+test_named_historic_bridge_is_a_heritage_candidate (test_research_agent_quality_v28.ResearchQualityV28Tests.test_named_historic_bridge_is_a_heritage_candidate) ... ok
+test_named_lake_gets_nature_profile (test_research_agent_quality_v28.ResearchQualityV28Tests.test_named_lake_gets_nature_profile) ... ok
+test_natural_water_without_lake_evidence_is_not_promoted (test_research_agent_quality_v28.ResearchQualityV28Tests.test_natural_water_without_lake_evidence_is_not_promoted) ... ok
+test_overpass_query_includes_historic_and_man_made_bridges (test_research_agent_quality_v28.ResearchQualityV28Tests.test_overpass_query_includes_historic_and_man_made_bridges) ... ok
+test_overpass_query_includes_named_lakes (test_research_agent_quality_v28.ResearchQualityV28Tests.test_overpass_query_includes_named_lakes) ... ok
+test_unverified_peak_does_not_claim_nature_diversity_slot (test_research_agent_quality_v28.ResearchQualityV28Tests.test_unverified_peak_does_not_claim_nature_diversity_slot) ... ok
+test_visitor_tagged_mountain_remains_a_candidate_for_nature (test_research_agent_quality_v28.ResearchQualityV28Tests.test_visitor_tagged_mountain_remains_a_candidate_for_nature) ... ok
+test_distance_is_symmetric_and_positive (test_research_destination_builder_hubs.HubSelectionTests.test_distance_is_symmetric_and_positive) ... ok
+test_existing_city_is_separation_anchor (test_research_destination_builder_hubs.HubSelectionTests.test_existing_city_is_separation_anchor) ... ok
+test_explicit_city_is_preserved_and_nearby_hub_skipped (test_research_destination_builder_hubs.HubSelectionTests.test_explicit_city_is_preserved_and_nearby_hub_skipped) ... ok
+test_invalid_coordinates_are_excluded (test_research_destination_builder_hubs.HubSelectionTests.test_invalid_coordinates_are_excluded) ... ok
+test_more_than_two_explicit_cities_still_raises (test_research_destination_builder_hubs.HubSelectionTests.test_more_than_two_explicit_cities_still_raises) ... ok
+test_one_hub_when_no_candidate_meets_separation (test_research_destination_builder_hubs.HubSelectionTests.test_one_hub_when_no_candidate_meets_separation) ... ok
+test_region_builder_requests_pool_and_selects_diverse_hubs (test_research_destination_builder_hubs.HubSelectionTests.test_region_builder_requests_pool_and_selects_diverse_hubs) ... ok
+test_second_hub_is_geographically_complementary (test_research_destination_builder_hubs.HubSelectionTests.test_second_hub_is_geographically_complementary) ... ok
+test_city_match_country_name_used_when_no_country_candidate (test_research_retry_and_identity.ResearchDestinationBuilderTests.test_city_match_country_name_used_when_no_country_candidate) ... ok
+test_city_record_country_name_takes_precedence (test_research_retry_and_identity.ResearchDestinationBuilderTests.test_city_record_country_name_takes_precedence) ... ok
+test_explicit_verified_country_record_remains_supported (test_research_retry_and_identity.ResearchDestinationBuilderTests.test_explicit_verified_country_record_remains_supported) ... ok
+test_missing_coordinates_are_skipped_without_guessing (test_research_retry_and_identity.ResearchDestinationBuilderTests.test_missing_coordinates_are_skipped_without_guessing) ... ok
+test_verified_country_context_is_used_as_fallback (test_research_retry_and_identity.ResearchDestinationBuilderTests.test_verified_country_context_is_used_as_fallback) ... ok
+test_caps_wait_at_research_agents_maximum (test_research_retry_and_identity.RetryCooldownTests.test_caps_wait_at_research_agents_maximum) ... ok
+test_default_cooldown_can_match_research_agent_configuration (test_research_retry_and_identity.RetryCooldownTests.test_default_cooldown_can_match_research_agent_configuration) ... ok
+test_no_failures_means_no_wait (test_research_retry_and_identity.RetryCooldownTests.test_no_failures_means_no_wait) ... ok
+test_reads_full_negative_cache_cooldown (test_research_retry_and_identity.RetryCooldownTests.test_reads_full_negative_cache_cooldown) ... ok
+test_reads_remaining_cooldown_from_second_attempt_message (test_research_retry_and_identity.RetryCooldownTests.test_reads_remaining_cooldown_from_second_attempt_message) ... ok
+test_uses_default_when_error_has_no_cooldown_text (test_research_retry_and_identity.RetryCooldownTests.test_uses_default_when_error_has_no_cooldown_text) ... ok
+test_uses_longest_cooldown_for_multiple_failures (test_research_retry_and_identity.RetryCooldownTests.test_uses_longest_cooldown_for_multiple_failures) ... ok
+test_agent_default_is_16_places_per_destination (test_research_shortlist_iteration2.ResearchShortlistIteration2Tests.test_agent_default_is_16_places_per_destination) ... ok
+test_agent_still_caps_requested_shortlist_at_20 (test_research_shortlist_iteration2.ResearchShortlistIteration2Tests.test_agent_still_caps_requested_shortlist_at_20) ... ok
+test_langgraph_direct_and_mcp_adapters_request_16 (test_research_shortlist_iteration2.ResearchShortlistIteration2Tests.test_langgraph_direct_and_mcp_adapters_request_16) ... ok
+test_mcp_tool_defaults_are_16 (test_research_shortlist_iteration2.ResearchShortlistIteration2Tests.test_mcp_tool_defaults_are_16) ... ok
+test_batch_failure_is_reported_in_summary_and_per_place (test_research_wikidata_enrichment_quality.EnrichmentDiagnosticsTests.test_batch_failure_is_reported_in_summary_and_per_place) ... ok
+test_successful_empty_response_is_not_reported_as_provider_failure (test_research_wikidata_enrichment_quality.EnrichmentDiagnosticsTests.test_successful_empty_response_is_not_reported_as_provider_failure) ... ok
+test_major_heritage_site_outranks_incidental_column (test_research_wikidata_enrichment_quality.WikidataRankingTests.test_major_heritage_site_outranks_incidental_column) ... ok
+test_museum_outranks_fountain_even_when_fountain_is_closer (test_research_wikidata_enrichment_quality.WikidataRankingTests.test_museum_outranks_fountain_even_when_fountain_is_closer) ... ok
+test_raw_wikidata_qid_is_not_returned_as_place_name (test_research_wikidata_enrichment_quality.WikidataRankingTests.test_raw_wikidata_qid_is_not_returned_as_place_name) ... ok
+test_same_qid_keeps_best_direct_type_binding (test_research_wikidata_enrichment_quality.WikidataRankingTests.test_same_qid_keeps_best_direct_type_binding) ... ok
+test_wikidata_parser_uses_direct_type_and_deduplicates_by_qid (test_research_wikidata_enrichment_quality.WikidataRankingTests.test_wikidata_parser_uses_direct_type_and_deduplicates_by_qid) ... ok
+test_accepts_normal_driving_speed (test_route_plausibility.RoutePlausibilityTests.test_accepts_normal_driving_speed) ... ok
+test_accepts_normal_walking_speed (test_route_plausibility.RoutePlausibilityTests.test_accepts_normal_walking_speed) ... ok
+test_rejects_implausible_driving_speed (test_route_plausibility.RoutePlausibilityTests.test_rejects_implausible_driving_speed) ... ok
+test_rejects_impossible_walking_speed (test_route_plausibility.RoutePlausibilityTests.test_rejects_impossible_walking_speed) ... ok
+test_rejects_invalid_zero_duration (test_route_plausibility.RoutePlausibilityTests.test_rejects_invalid_zero_duration) ... ok
+test_sequential_router_marks_implausible_walk_unavailable (test_route_plausibility.RoutePlausibilityTests.test_sequential_router_marks_implausible_walk_unavailable) ... ok
+test_database_failure_returns_structured_error (test_travel_knowledge_service.TestTravelKnowledgeService.test_database_failure_returns_structured_error) ... ok
+test_embedding_failure_returns_structured_error (test_travel_knowledge_service.TestTravelKnowledgeService.test_embedding_failure_returns_structured_error) ... ok
+test_empty_query_returns_validation_error (test_travel_knowledge_service.TestTravelKnowledgeService.test_empty_query_returns_validation_error) ... ok
+test_invalid_category_returns_validation_error (test_travel_knowledge_service.TestTravelKnowledgeService.test_invalid_category_returns_validation_error) ... ok
+test_invalid_top_k_returns_validation_error (test_travel_knowledge_service.TestTravelKnowledgeService.test_invalid_top_k_returns_validation_error) ... ok
+test_region_cities_requires_destination (test_travel_knowledge_service.TestTravelKnowledgeService.test_region_cities_requires_destination) ... ok
+test_similarity_threshold_filters_results (test_travel_knowledge_service.TestTravelKnowledgeService.test_similarity_threshold_filters_results) ... ok
+test_successful_retrieval (test_travel_knowledge_service.TestTravelKnowledgeService.test_successful_retrieval) ... ok
+test_live_chennai_attractions_retrieval (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_chennai_attractions_retrieval) ... [12/31/26 23:54:51] INFO     No device provided, using cpu         model.py:223
+                    INFO     HTTP Request: GET                  _client.py:1085
+                             https://huggingface.co/api/models/                
+                             sentence-transformers/all-MiniLM-L                
+                             6-v2 "HTTP/1.1 200 OK"                            
+                    INFO     Loading SentenceTransformer model    model.py:1252
+                             from                                              
+                             sentence-transformers/all-MiniLM-L6-              
+                             v2.                                               
+Testing planner file: D:\vibe_coding\Traveller.AI_MVP\agents\budget_itinerary_agent_v1.py
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+public Overpass rotation/fallback succeeded: https://overpass-api.de/api/interpreter
+Using recently cached OpenStreetMap discovery response.
+
+Searching OpenStreetMap for nearby places...
+Named places found: 1
+
+Searching OpenStreetMap for nearby places...
+Named places found: 1
+Wikidata fallback places found: 1
+
+=================================================================
+TRAVELLER.AI - SEQUENTIAL ITINERARY ROUTING
+=================================================================
+Day 1 | Luzern research centre -> Remote viewpoint: route unavailable
+
+Sequential legs calculated: 0
+Sequential legs unavailable: 1
+Inter-city transfers not calculated: 0
+
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]
+Loading weights: 100%|##########| 103/103 [00:00<00:00, 2640.59it/s]
+[12/31/26 23:54:52] INFO     HTTP Request: GET                  _client.py:1085
+                             https://huggingface.co/api/models/                
+                             sentence-transformers/all-MiniLM-L                
+                             6-v2/tree/main/additional_chat_tem                
+                             plates?recursive=false&expand=fals                
+                             e "HTTP/1.1 404 Not Found"                        
+                    INFO     HTTP Request: GET                  _client.py:1085
+                             https://huggingface.co/api/models/                
+                             sentence-transformers/all-MiniLM-L                
+                             6-v2/tree/main?recursive=true&expa                
+                             nd=false "HTTP/1.1 200 OK"                        
+                    INFO     HTTP Request: HEAD                 _client.py:1085
+                             https://huggingface.co/sentence-tr                
+                             ansformers/all-MiniLM-L6-v2/resolv                
+                             e/1110a243fdf4706b3f48f1d95db1a4f5                
+                             529b4d41/2_Normalize/config.json                  
+                             "HTTP/1.1 404 Not Found"                          
+
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]
+Batches: 100%|##########| 1/1 [00:00<00:00, 41.43it/s]
+ok
+
+LIVE RAG SERVICE RESULT
+=======================
+Results retrieved: 2
+
+Result 1
+Similarity: 0.6069
+Category: attractions
+Source: Chennai
+URL: https://en.wikivoyage.org/wiki/Chennai
+Content: Section: See
+Individual listings can be found in Chennai's district articles Chennai is a diverse mix of cultures, with over 15,000 temples and a couple of mosques and churches....
+
+Result 2
+Similarity: 0.5015
+Category: attractions
+Source: Chennai
+URL: https://en.wikivoyage.org/wiki/Chennai
+Content: Section: Do
+Chennai has several well-known beaches. The Marina Beach in Central Chennai is the second-longest beach in the world after Cox's Bazar in Bangladesh. Chennai is home to Guindy National Park , the smallest national park in India....
+test_live_empty_result_is_successful (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_empty_result_is_successful) ... 
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]
+Batches: 100%|##########| 1/1 [00:00<00:00, 33.06it/s]
+ok
+test_keeps_departure_time_without_flexibility (test_travel_request_departure_preferences.DeparturePreferenceTests.test_keeps_departure_time_without_flexibility) ... ok
+test_missing_departure_preference_remains_none (test_travel_request_departure_preferences.DeparturePreferenceTests.test_missing_departure_preference_remains_none) ... ok
+test_preserves_explicit_departure_time_and_flexibility (test_travel_request_departure_preferences.DeparturePreferenceTests.test_preserves_explicit_departure_time_and_flexibility) ... ok
+test_rejects_flexibility_outside_supported_range (test_travel_request_departure_preferences.DeparturePreferenceTests.test_rejects_flexibility_outside_supported_range) ... ok
+test_rejects_invalid_time_format_and_requests_clarification (test_travel_request_departure_preferences.DeparturePreferenceTests.test_rejects_invalid_time_format_and_requests_clarification) ... ok
+test_analyse_merges_second_pass_before_geographic_resolution (test_travel_request_destination_completeness.DestinationCompletenessTests.test_analyse_merges_second_pass_before_geographic_resolution) ... ok
+test_completeness_pass_does_not_trigger_for_single_simple_destination (test_travel_request_destination_completeness.DestinationCompletenessTests.test_completeness_pass_does_not_trigger_for_single_simple_destination) ... ok
+test_completeness_pass_triggers_for_coordinated_destination_request (test_travel_request_destination_completeness.DestinationCompletenessTests.test_completeness_pass_triggers_for_coordinated_destination_request) ... ok
+test_merge_deduplicates_case_insensitively_and_adds_missing_context (test_travel_request_destination_completeness.DestinationCompletenessTests.test_merge_deduplicates_case_insensitively_and_adds_missing_context) ... ok
+test_merge_ignores_malformed_candidates (test_travel_request_destination_completeness.DestinationCompletenessTests.test_merge_ignores_malformed_candidates) ... ok
+test_merge_recovers_omitted_city_without_dropping_primary_candidates (test_travel_request_destination_completeness.DestinationCompletenessTests.test_merge_recovers_omitted_city_without_dropping_primary_candidates) ... ok
+test_exact_duplicate_is_replaced_by_authoritative_selected_record (test_travel_request_destination_merge.TestSelectedDestinationMerge.test_exact_duplicate_is_replaced_by_authoritative_selected_record) ... ok
+test_invalid_selected_destination_is_rejected (test_travel_request_destination_merge.TestSelectedDestinationMerge.test_invalid_selected_destination_is_rejected) ... ok
+test_selected_city_is_added_without_dropping_other_extracted_cities (test_travel_request_destination_merge.TestSelectedDestinationMerge.test_selected_city_is_added_without_dropping_other_extracted_cities) ... ok
+test_selected_destination_is_added_when_model_returns_no_destination_list (test_travel_request_destination_merge.TestSelectedDestinationMerge.test_selected_destination_is_added_when_model_returns_no_destination_list) ... ok
+test_all_endpoint_failures_activate_negative_cache (test_travel_research_resilience.TravelResearchV21OfflineTests.test_all_endpoint_failures_activate_negative_cache) ... ok
+test_multi_destination_research_preserves_success_and_reports_failure (test_travel_research_resilience.TravelResearchV21OfflineTests.test_multi_destination_research_preserves_success_and_reports_failure) ... ok
+test_next_query_rotates_starting_endpoint_after_full_failure (test_travel_research_resilience.TravelResearchV21OfflineTests.test_next_query_rotates_starting_endpoint_after_full_failure) ... ok
+test_osm_empty_result_triggers_wikidata_fallback (test_travel_research_resilience.TravelResearchV21OfflineTests.test_osm_empty_result_triggers_wikidata_fallback) ... ok
+test_overpass_outage_uses_wikidata_fallback (test_travel_research_resilience.TravelResearchV21OfflineTests.test_overpass_outage_uses_wikidata_fallback) ... ok
+test_rotates_after_html_response (test_travel_research_resilience.TravelResearchV21OfflineTests.test_rotates_after_html_response) ... ok
+test_rotates_to_next_endpoint_after_retryable_http_error (test_travel_research_resilience.TravelResearchV21OfflineTests.test_rotates_to_next_endpoint_after_retryable_http_error) ... ok
+test_successful_response_is_cached_and_returned_as_copy (test_travel_research_resilience.TravelResearchV21OfflineTests.test_successful_response_is_cached_and_returned_as_copy) ... ok
+test_wikidata_fallback_failure_is_reported_not_as_empty_destination (test_travel_research_resilience.TravelResearchV21OfflineTests.test_wikidata_fallback_failure_is_reported_not_as_empty_destination) ... [12/31/26 23:54:54] INFO     HTTP Request: GET                  _client.py:1025
+                             https://en.wikipedia.org/w/api.php                
+                             ?action=query&generator=geosearch&                
+                             ggscoord=47.0%7C8.0&ggsradius=2500                
+                             0&ggslimit=100&prop=coordinates%7C                
+                             pageprops&ppprop=wikibase_item&for                
+                             mat=json "HTTP/1.1 200 OK"                        
+ok
+test_wikidata_parser_preserves_coordinates_and_unknown_access (test_travel_research_resilience.TravelResearchV21OfflineTests.test_wikidata_parser_preserves_coordinates_and_unknown_access) ... ok
+test_all_endpoint_failures_activate_cooldown (test_travel_research_v2_offline.TravelResearchV2OfflineTests.test_all_endpoint_failures_activate_cooldown) ... ok
+test_cached_success_is_returned_as_a_copy (test_travel_research_v2_offline.TravelResearchV2OfflineTests.test_cached_success_is_returned_as_a_copy) ... ok
+test_multi_destination_research_preserves_success_and_reports_failure (test_travel_research_v2_offline.TravelResearchV2OfflineTests.test_multi_destination_research_preserves_success_and_reports_failure) ... ok
+test_rotates_after_html_response_without_retrying_same_endpoint (test_travel_research_v2_offline.TravelResearchV2OfflineTests.test_rotates_after_html_response_without_retrying_same_endpoint) ... ok
+test_rotates_to_next_endpoint_after_retryable_http_error (test_travel_research_v2_offline.TravelResearchV2OfflineTests.test_rotates_to_next_endpoint_after_retryable_http_error) ... ok
+test_successful_response_is_cached (test_travel_research_v2_offline.TravelResearchV2OfflineTests.test_successful_response_is_cached) ... ok
+test_budget_allocation_is_deterministic_and_does_not_call_api (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_budget_allocation_is_deterministic_and_does_not_call_api) ... ok
+test_enrichment_attaches_nearby_feature_without_claiming_access (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_enrichment_attaches_nearby_feature_without_claiming_access) ... ok
+test_failed_enrichment_preserves_original_research (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_failed_enrichment_preserves_original_research) ... ok
+test_planner_input_preserves_enrichment_and_coordinates (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_planner_input_preserves_enrichment_and_coordinates) ... ok
+test_prompt_contains_proximity_safety_rule (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_prompt_contains_proximity_safety_rule) ... ok
+test_quality_review_accepts_contiguous_destination_blocks (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_quality_review_accepts_contiguous_destination_blocks) ... ok
+test_quality_review_detects_destination_reentry (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_quality_review_detects_destination_reentry) ... ok
+test_quality_review_reports_flexible_days_and_unknown_durations (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_quality_review_reports_flexible_days_and_unknown_durations) ... ok
+test_reallocation_does_not_duplicate_used_attraction (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_reallocation_does_not_duplicate_used_attraction) ... ok
+test_reallocation_does_not_invent_activity_duration (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_reallocation_does_not_invent_activity_duration) ... ok
+test_reallocation_fills_empty_day_with_unused_same_destination_attraction (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_reallocation_fills_empty_day_with_unused_same_destination_attraction) ... ok
+test_reallocation_never_fills_departure_day (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_reallocation_never_fills_departure_day) ... ok
+test_reallocation_rejects_unverified_and_mountain_candidates (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_reallocation_rejects_unverified_and_mountain_candidates) ... ok
+test_safety_adjustment_keeps_departure_day_free (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_safety_adjustment_keeps_departure_day_free) ... ok
+test_safety_adjustment_runs_reallocation_after_safety_screen (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_safety_adjustment_runs_reallocation_after_safety_screen) ... ok
+test_validated_activity_carries_nearby_evidence_but_remains_unverified (test_traveller_pipeline_offline_3.OfflinePipelineTests.test_validated_activity_carries_nearby_evidence_but_remains_unverified) ... ok
+test_beach_duration_is_a_separate_category_estimate (test_traveller_v3_regressions.PlannerEvidenceTests.test_beach_duration_is_a_separate_category_estimate) ... ok
+test_date_duration_mismatch_requires_confirmation (test_traveller_v3_regressions.PlannerEvidenceTests.test_date_duration_mismatch_requires_confirmation) ... ok
+test_eight_calendar_days_seven_nights_is_consistent (test_traveller_v3_regressions.PlannerEvidenceTests.test_eight_calendar_days_seven_nights_is_consistent) ... ok
+test_mountain_duration_is_not_invented (test_traveller_v3_regressions.PlannerEvidenceTests.test_mountain_duration_is_not_invented) ... ok
+test_prepared_inventory_preserves_feature_metadata_and_tags (test_traveller_v3_regressions.PlannerEvidenceTests.test_prepared_inventory_preserves_feature_metadata_and_tags) ... ok
+test_religious_site_duration_is_a_separate_category_estimate (test_traveller_v3_regressions.PlannerEvidenceTests.test_religious_site_duration_is_a_separate_category_estimate) ... ok
+test_beach_has_specific_feature_profile (test_traveller_v3_regressions.ResearchCoverageTests.test_beach_has_specific_feature_profile) ... ok
+test_mountain_remains_lower_priority_than_beach (test_traveller_v3_regressions.ResearchCoverageTests.test_mountain_remains_lower_priority_than_beach) ... ok
+test_overpass_query_includes_beaches (test_traveller_v3_regressions.ResearchCoverageTests.test_overpass_query_includes_beaches) ... ok
+test_overpass_query_includes_places_of_worship (test_traveller_v3_regressions.ResearchCoverageTests.test_overpass_query_includes_places_of_worship) ... ok
+test_temple_or_religious_site_has_specific_feature_profile (test_traveller_v3_regressions.ResearchCoverageTests.test_temple_or_religious_site_has_specific_feature_profile) ... ok
+test_graph_has_separate_orchestration_stages (test_traveller_workflow_langgraph_offline.TravellerLangGraphStructureTests.test_graph_has_separate_orchestration_stages) ... ok
+test_destination_integrity_accepts_country_as_city_context (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_destination_integrity_accepts_country_as_city_context) ... ok
+test_destination_integrity_accepts_requested_region_name (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_destination_integrity_accepts_requested_region_name) ... ok
+test_destination_integrity_rejects_origin_substitution (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_destination_integrity_rejects_origin_substitution) ... ok
+test_destination_integrity_rejects_unrequested_extra_place (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_destination_integrity_rejects_unrequested_extra_place) ... ok
+test_destination_preparation_failure_returns_clarification (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_destination_preparation_failure_returns_clarification) ... ok
+test_disabled_rag_does_not_pass_context_to_planner (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_disabled_rag_does_not_pass_context_to_planner) ... ok
+test_empty_rag_results_continue_without_context (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_empty_rag_results_continue_without_context) ... ok
+test_empty_request_stops_before_agents (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_empty_request_stops_before_agents) ... ok
+test_enrichment_failure_does_not_discard_core_research (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_enrichment_failure_does_not_discard_core_research) ... ok
+test_mcp_disabled_retry_uses_direct_agent (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_mcp_disabled_retry_uses_direct_agent) ... ok
+test_mcp_enabled_retry_uses_mcp_for_initial_and_failed_destination_calls (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_mcp_enabled_retry_uses_mcp_for_initial_and_failed_destination_calls) ... ok
+test_planner_failure_stops_workflow (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_planner_failure_stops_workflow) ... ok
+test_rag_failure_continues_without_context (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_rag_failure_continues_without_context) ... ok
+test_request_clarification_stops_before_research (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_request_clarification_stops_before_research) ... ok
+test_research_retry_preserves_first_pass_success_and_retries_failed_city (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_research_retry_preserves_first_pass_success_and_retries_failed_city) ... ok
+test_route_and_transfer_failures_become_warnings (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_route_and_transfer_failures_become_warnings) ... ok
+test_skipped_destination_stops_instead_of_planning_partial_trip (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_skipped_destination_stops_instead_of_planning_partial_trip) ... ok
+test_successful_rag_passages_are_passed_to_planner (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_successful_rag_passages_are_passed_to_planner) ... ok
+test_successful_workflow_runs_agents_in_order (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_successful_workflow_runs_agents_in_order) ... ok
+test_unmatched_research_failure_does_not_reach_planner (test_traveller_workflow_langgraph_offline.TravellerWorkflowOfflineTests.test_unmatched_research_failure_does_not_reach_planner) ... ok
+test_completion_accepts_verified_selection_and_runs_mcp (test_traveller_workflow_langgraph_offline.TravellerWorkflowPreparationTests.test_completion_accepts_verified_selection_and_runs_mcp) ... ok
+test_completion_rejects_empty_selection (test_traveller_workflow_langgraph_offline.TravellerWorkflowPreparationTests.test_completion_rejects_empty_selection) ... ok
+test_completion_rejects_hub_not_in_preparation (test_traveller_workflow_langgraph_offline.TravellerWorkflowPreparationTests.test_completion_rejects_hub_not_in_preparation) ... ok
+test_preparation_failure_does_not_return_resumable_state (test_traveller_workflow_langgraph_offline.TravellerWorkflowPreparationTests.test_preparation_failure_does_not_return_resumable_state) ... ok
+test_preparation_returns_verified_hubs_without_research (test_traveller_workflow_langgraph_offline.TravellerWorkflowPreparationTests.test_preparation_returns_verified_hubs_without_research) ... ok
+test_country_only_request_asks_for_city_without_guessing (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_country_only_request_asks_for_city_without_guessing) ... ok
+test_destination_integrity_accepts_country_as_city_context (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_destination_integrity_accepts_country_as_city_context) ... ok
+test_destination_integrity_accepts_requested_region_name (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_destination_integrity_accepts_requested_region_name) ... ok
+test_destination_integrity_rejects_origin_substitution (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_destination_integrity_rejects_origin_substitution) ... ok
+test_destination_integrity_rejects_unrequested_extra_place (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_destination_integrity_rejects_unrequested_extra_place) ... ok
+test_empty_request_stops_before_agents (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_empty_request_stops_before_agents) ... ok
+test_enrichment_failure_does_not_discard_core_research (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_enrichment_failure_does_not_discard_core_research) ... ok
+test_planner_failure_stops_workflow (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_planner_failure_stops_workflow) ... ok
+test_request_clarification_stops_before_research (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_request_clarification_stops_before_research) ... ok
+test_research_retry_preserves_first_pass_success_and_retries_failed_city (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_research_retry_preserves_first_pass_success_and_retries_failed_city) ... ok
+test_route_and_transfer_failures_become_warnings (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_route_and_transfer_failures_become_warnings) ... ok
+test_skipped_destination_stops_instead_of_planning_partial_trip (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_skipped_destination_stops_instead_of_planning_partial_trip) ... ok
+test_successful_workflow_runs_agents_in_order (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_successful_workflow_runs_agents_in_order) ... ok
+test_unmatched_research_failure_does_not_reach_planner (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_unmatched_research_failure_does_not_reach_planner) ... ok
+
+----------------------------------------------------------------------
+Ran 258 tests in 10.089s
+
+OK
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+
+=================================================================
+TRAVELLER.AI - MULTI-DESTINATION RESEARCH
+=================================================================
+Destinations requested: 2
+
+[1/2] Researching Working City, Testland
+
+[2/2] Researching Failed City, Testland
+Research failed for Failed City, Testland: RuntimeError: Mock provider outage
+
+=================================================================
+MULTI-DESTINATION RESEARCH COMPLETED
+=================================================================
+Destinations researched: 1
+Destinations failed: 1
+Places discovered: 1
+Places compared: 1
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+public Overpass rotation/fallback succeeded: https://overpass.kumi.systems/api/interpreter
+
+Searching OpenStreetMap for nearby places...
+Named places found: 0
+OpenStreetMap returned no usable named attractions; checking the secondary Wikidata source.
+
+Searching OpenStreetMap for nearby places...
+OpenStreetMap discovery unavailable; attempting independent Wikidata fallback.
+Overpass returned a non-JSON response; rotating to the next endpoint.
+public Overpass rotation/fallback succeeded: https://overpass.kumi.systems/api/interpreter
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+public Overpass rotation/fallback succeeded: https://overpass.kumi.systems/api/interpreter
+Using recently cached OpenStreetMap discovery response.
+
+Searching OpenStreetMap for nearby places...
+OpenStreetMap discovery unavailable; attempting independent Wikidata fallback.
+Wikidata SPARQL fallback failed.
+Wikidata fallback places found: 1
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+Authenticated global Overpass provider succeeded: https://api.overpass.ch/v1/interpreter
+Using recently cached OpenStreetMap discovery response.
+
+=================================================================
+TRAVELLER.AI - MULTI-DESTINATION RESEARCH
+=================================================================
+Destinations requested: 2
+
+[1/2] Researching Working City, Testland
+
+[2/2] Researching Failed City, Testland
+Research failed for Failed City, Testland: RuntimeError: Mock provider outage
+
+=================================================================
+MULTI-DESTINATION RESEARCH COMPLETED
+=================================================================
+Destinations researched: 1
+Destinations failed: 1
+Places discovered: 1
+Places compared: 1
+Overpass returned a non-JSON response; rotating to the next endpoint.
+public Overpass rotation/fallback succeeded: https://overpass-api.de/api/interpreter
+Overpass endpoint returned HTTP 502; rotating to the next endpoint.
+public Overpass rotation/fallback succeeded: https://overpass-api.de/api/interpreter
+Authenticated global Overpass provider succeeded: https://api.overpass.ch/v1/interpreter
+Using recently cached OpenStreetMap discovery response.
