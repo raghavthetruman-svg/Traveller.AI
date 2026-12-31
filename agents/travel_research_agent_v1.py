@@ -931,6 +931,7 @@ def discover_nearby_places(
             "feature_profile": _place_feature_profile({"tags": tags}),
             "feature_type": _place_feature_profile({"tags": tags})["label"],
             "accessibility": classify_accessibility(tags),
+            "experience_profile": _place_experience_profile({"tags": tags, "accessibility": classify_accessibility(tags)}),
             "latitude": place_lat,
             "longitude": place_lon,
             "osm_type": element.get("type"),
@@ -1314,6 +1315,56 @@ def _place_feature_profile(place: dict) -> dict:
     }
 
 
+
+def _place_experience_profile(place: dict) -> dict:
+    """Classify the visitor experience suggested by a mapped place's own evidence.
+
+    This is a discovery label, not proof that an activity operates, is bookable,
+    open on the travel dates, or reachable by a particular transport mode.
+    """
+    tags = place.get("tags") or {}
+    value = lambda key: str(tags.get(key, "")).strip().casefold()
+    tourism, natural, historic = value("tourism"), value("natural"), value("historic")
+    amenity, leisure = value("amenity"), value("leisure")
+    route, aerialway, railway = value("route"), value("aerialway"), value("railway")
+    shop = value("shop")
+
+    if route in {"hiking", "foot"} or value("via_ferrata_scale"):
+        kind, theme, evidence = "outdoor_activity_candidate", "outdoors_adventure", "Mapped hiking/foot route or via-ferrata evidence"
+    elif aerialway or railway in {"mountain_railway", "funicular", "cable_car"}:
+        kind, theme, evidence = "scenic_transport_feature_candidate", "scenic_transport", "Aerialway or mountain-railway feature tags"
+    elif tourism in {"zoo", "aquarium"}:
+        kind, theme, evidence = "wildlife_or_aquatic_visitor_facility", "wildlife_family", "Mapped zoo/aquarium visitor-facility tag"
+    elif amenity in {"cafe", "restaurant", "food_court"}:
+        kind, theme, evidence = "food_and_local_cuisine_venue", "food_local_culture", "Mapped food-service venue tag"
+    elif shop in {"mall", "department_store", "marketplace", "shopping_centre"}:
+        kind, theme, evidence = "shopping_venue", "shopping_leisure", "Mapped shopping venue tag"
+    elif natural in {"waterfall", "beach", "lake", "glacier", "cave", "hot_spring", "peak"}:
+        kind, theme, evidence = "natural_place_candidate", "nature_scenic", "Mapped natural-feature tag"
+    elif historic or amenity == "place_of_worship":
+        kind, theme, evidence = "heritage_or_cultural_place_candidate", "culture_heritage", "Mapped historic/religious feature tag"
+    elif leisure in {"park", "garden", "nature_reserve"}:
+        kind, theme, evidence = "outdoor_recreation_place_candidate", "outdoors_nature", "Mapped leisure/recreation tag"
+    elif tourism in {"museum", "gallery", "attraction", "theme_park"}:
+        kind, theme, evidence = "visitor_attraction_candidate", "culture_or_attractions", "Mapped tourism visitor-attraction tag"
+    else:
+        kind, theme, evidence = "point_of_interest", "general", "No specific experience/activity evidence in available tags"
+
+    return {
+        "kind": kind,
+        "theme": theme,
+        "evidence": evidence,
+        "is_activity_verified": False,
+        "availability_status": "not_checked",
+        "seasonality_status": "not_checked",
+        "access_status": (place.get("accessibility") or {}).get("status", "unverified"),
+        "interpretation_note": (
+            "Candidate classification only. This does not verify an operating experience, "
+            "seasonal availability, opening hours, ticketing, or visitor access."
+        ),
+    }
+
+
 def _wikidata_selection_priority(place: dict) -> tuple:
     """Rank Wikidata fallback records by their direct instance type.
 
@@ -1393,8 +1444,20 @@ def _place_selection_category(place: dict) -> str:
 
     This is deliberately separate from relevance ranking: it prevents a
     shortlist of eight from being filled by near-identical POIs while keeping
-    every candidate eligible.
+    every candidate eligible. Specific experience types receive distinct
+    diversity buckets only when the source tags support that distinction.
     """
+    experience_theme = _place_experience_profile(place).get("theme")
+    experience_buckets = {
+        "scenic_transport": "scenic_transport",
+        "wildlife_family": "wildlife",
+        "food_local_culture": "food",
+        "shopping_leisure": "shopping",
+        "outdoors_adventure": "adventure",
+    }
+    if experience_theme in experience_buckets:
+        return experience_buckets[experience_theme]
+
     if str(place.get("data_source", "")).casefold() == "wikidata":
         label = str(place.get("source_type_label") or "").casefold()
         if any(x in label for x in ("museum", "gallery", "theatre", "arts")):
@@ -1501,7 +1564,7 @@ def research_nearby_places(
         raise ValueError("max_places must be between 1 and 20.")
 
     print("\n" + "=" * 65)
-    print("TRAVELLER.AI - TRAVEL RESEARCH AGENT V2.8")
+    print("TRAVELLER.AI - TRAVEL RESEARCH AGENT V2.9")
     print("=" * 65)
 
     print("Base destination:", destination_name)
@@ -1524,6 +1587,11 @@ def research_nearby_places(
                 place["longitude"]
             )
         )
+
+    # Attach a consistent experience-vs-POI interpretation across providers.
+    # This remains a candidate label; availability and access are not inferred.
+    for place in places:
+        place.setdefault("experience_profile", _place_experience_profile(place))
 
     # Select for visitor usefulness first, not distance alone. The previous
     # implementation defined _place_selection_priority but never called it;
@@ -1598,7 +1666,7 @@ def research_nearby_places(
 
     result = {
         "agent": "Travel Research Agent",
-        "version": "2.8",
+        "version": "2.9",
         "destination": destination_name,
         "origin": {
             "latitude": latitude,

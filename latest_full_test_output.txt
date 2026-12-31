@@ -24,6 +24,15 @@ test_country_context_for_requested_cities_is_allowed (test_destination_integrity
 test_country_only_expected_destination_is_allowed (test_destination_integrity.DestinationIntegrityTests.test_country_only_expected_destination_is_allowed) ... ok
 test_origin_substitution_is_rejected (test_destination_integrity.DestinationIntegrityTests.test_origin_substitution_is_rejected) ... ok
 test_unrequested_extra_place_is_rejected (test_destination_integrity.DestinationIntegrityTests.test_unrequested_extra_place_is_rejected) ... ok
+test_access_status_is_carried_without_being_inferred (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_access_status_is_carried_without_being_inferred) ... ok
+test_aerialway_is_scenic_transport_feature_candidate (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_aerialway_is_scenic_transport_feature_candidate) ... ok
+test_experience_categories_get_distinct_shortlist_buckets (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_experience_categories_get_distinct_shortlist_buckets) ... ok
+test_food_venue_is_local_cuisine_candidate (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_food_venue_is_local_cuisine_candidate) ... ok
+test_hiking_route_is_activity_candidate_not_verified_activity (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_hiking_route_is_activity_candidate_not_verified_activity) ... ok
+test_mountain_railway_is_distinguished_from_generic_poi (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_mountain_railway_is_distinguished_from_generic_poi) ... ok
+test_profile_does_not_claim_seasonal_availability (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_profile_does_not_claim_seasonal_availability) ... ok
+test_unknown_tags_remain_generic_poi (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_unknown_tags_remain_generic_poi) ... ok
+test_wildlife_facility_is_classified_separately (test_experience_intelligence_v29.ExperienceIntelligenceV29Tests.test_wildlife_facility_is_classified_separately) ... ok
 test_ambiguous_destination_is_not_guessed (test_explicit_destination_recovery.ExplicitDestinationRecoveryTests.test_ambiguous_destination_is_not_guessed) ... ok
 test_goa_recovers_as_unique_admin_region (test_explicit_destination_recovery.ExplicitDestinationRecoveryTests.test_goa_recovers_as_unique_admin_region) ... ok
 test_nonempty_llm_extraction_is_never_overwritten (test_explicit_destination_recovery.ExplicitDestinationRecoveryTests.test_nonempty_llm_extraction_is_never_overwritten) ... ok
@@ -156,8 +165,8 @@ test_invalid_top_k_returns_validation_error (test_travel_knowledge_service.TestT
 test_region_cities_requires_destination (test_travel_knowledge_service.TestTravelKnowledgeService.test_region_cities_requires_destination) ... ok
 test_similarity_threshold_filters_results (test_travel_knowledge_service.TestTravelKnowledgeService.test_similarity_threshold_filters_results) ... ok
 test_successful_retrieval (test_travel_knowledge_service.TestTravelKnowledgeService.test_successful_retrieval) ... ok
-test_live_chennai_attractions_retrieval (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_chennai_attractions_retrieval) ... [12/31/26 23:54:51] INFO     No device provided, using cpu         model.py:223
-                    INFO     HTTP Request: GET                  _client.py:1085
+test_live_chennai_attractions_retrieval (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_chennai_attractions_retrieval) ... [01/01/27 00:09:07] INFO     No device provided, using cpu         model.py:223
+[01/01/27 00:09:08] INFO     HTTP Request: GET                  _client.py:1085
                              https://huggingface.co/api/models/                
                              sentence-transformers/all-MiniLM-L                
                              6-v2 "HTTP/1.1 200 OK"                            
@@ -191,8 +200,8 @@ Sequential legs unavailable: 1
 Inter-city transfers not calculated: 0
 
 Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]
-Loading weights: 100%|##########| 103/103 [00:00<00:00, 2640.59it/s]
-[12/31/26 23:54:52] INFO     HTTP Request: GET                  _client.py:1085
+Loading weights: 100%|##########| 103/103 [00:00<00:00, 2586.69it/s]
+                    INFO     HTTP Request: GET                  _client.py:1085
                              https://huggingface.co/api/models/                
                              sentence-transformers/all-MiniLM-L                
                              6-v2/tree/main/additional_chat_tem                
@@ -203,15 +212,21 @@ Loading weights: 100%|##########| 103/103 [00:00<00:00, 2640.59it/s]
                              sentence-transformers/all-MiniLM-L                
                              6-v2/tree/main?recursive=true&expa                
                              nd=false "HTTP/1.1 200 OK"                        
-                    INFO     HTTP Request: HEAD                 _client.py:1085
+[01/01/27 00:09:09] INFO     HTTP Request: HEAD                 _client.py:1085
                              https://huggingface.co/sentence-tr                
                              ansformers/all-MiniLM-L6-v2/resolv                
                              e/1110a243fdf4706b3f48f1d95db1a4f5                
                              529b4d41/2_Normalize/config.json                  
                              "HTTP/1.1 404 Not Found"                          
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+                    WARNING  Warning: You are sending             _http.py:1043
+                             unauthenticated requests to the HF                
+                             Hub. Please set a HF_TOKEN to enable              
+                             higher rate limits and faster                     
+                             downloads.                                        
 
 Batches:   0%|          | 0/1 [00:00<?, ?it/s]
-Batches: 100%|##########| 1/1 [00:00<00:00, 41.43it/s]
+Batches: 100%|##########| 1/1 [00:00<00:00, 57.30it/s]
 ok
 
 LIVE RAG SERVICE RESULT
@@ -235,7 +250,7 @@ Content: Section: Do
 Chennai has several well-known beaches. The Marina Beach in Central Chennai is the second-longest beach in the world after Cox's Bazar in Bangladesh. Chennai is home to Guindy National Park , the smallest national park in India....
 test_live_empty_result_is_successful (test_travel_knowledge_service_live.TestTravelKnowledgeServiceLive.test_live_empty_result_is_successful) ... 
 Batches:   0%|          | 0/1 [00:00<?, ?it/s]
-Batches: 100%|##########| 1/1 [00:00<00:00, 33.06it/s]
+Batches: 100%|##########| 1/1 [00:00<00:00, 30.48it/s]
 ok
 test_keeps_departure_time_without_flexibility (test_travel_request_departure_preferences.DeparturePreferenceTests.test_keeps_departure_time_without_flexibility) ... ok
 test_missing_departure_preference_remains_none (test_travel_request_departure_preferences.DeparturePreferenceTests.test_missing_departure_preference_remains_none) ... ok
@@ -260,7 +275,7 @@ test_overpass_outage_uses_wikidata_fallback (test_travel_research_resilience.Tra
 test_rotates_after_html_response (test_travel_research_resilience.TravelResearchV21OfflineTests.test_rotates_after_html_response) ... ok
 test_rotates_to_next_endpoint_after_retryable_http_error (test_travel_research_resilience.TravelResearchV21OfflineTests.test_rotates_to_next_endpoint_after_retryable_http_error) ... ok
 test_successful_response_is_cached_and_returned_as_copy (test_travel_research_resilience.TravelResearchV21OfflineTests.test_successful_response_is_cached_and_returned_as_copy) ... ok
-test_wikidata_fallback_failure_is_reported_not_as_empty_destination (test_travel_research_resilience.TravelResearchV21OfflineTests.test_wikidata_fallback_failure_is_reported_not_as_empty_destination) ... [12/31/26 23:54:54] INFO     HTTP Request: GET                  _client.py:1025
+test_wikidata_fallback_failure_is_reported_not_as_empty_destination (test_travel_research_resilience.TravelResearchV21OfflineTests.test_wikidata_fallback_failure_is_reported_not_as_empty_destination) ... [01/01/27 00:09:10] INFO     HTTP Request: GET                  _client.py:1025
                              https://en.wikipedia.org/w/api.php                
                              ?action=query&generator=geosearch&                
                              ggscoord=47.0%7C8.0&ggsradius=2500                
@@ -344,7 +359,7 @@ test_successful_workflow_runs_agents_in_order (test_traveller_workflow_offline.T
 test_unmatched_research_failure_does_not_reach_planner (test_traveller_workflow_offline.TravellerWorkflowOfflineTests.test_unmatched_research_failure_does_not_reach_planner) ... ok
 
 ----------------------------------------------------------------------
-Ran 258 tests in 10.089s
+Ran 267 tests in 10.274s
 
 OK
 Overpass endpoint returned HTTP 502; rotating to the next endpoint.
