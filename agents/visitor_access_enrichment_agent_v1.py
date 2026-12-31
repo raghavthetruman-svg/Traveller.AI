@@ -290,4 +290,31 @@ def enrich_research_result(
         "error_samples": list(dict.fromkeys(failed_place_ids.values()))[:5],
         "note": "Nearby infrastructure is not proof of a usable visitor route or public access. A partial status means one or more independent lookup batches failed; successful research and batches were retained. Error samples identify provider failures; they do not imply that visitor access is unavailable."
     }
+
+    # Country-wide iconic candidates are deliberately kept outside the normal
+    # nearby-POI inventory. Reuse the same bounded Overpass enrichment contract
+    # for them, but attach the results under a separate key so the planner
+    # cannot mistake them for ordinary researched/schedulable attractions.
+    iconic_candidates = research_result.get("iconic_candidates")
+    if isinstance(iconic_candidates, list) and iconic_candidates:
+        candidate_result = enrich_research_result(
+            {"results": iconic_candidates},
+            radius_metres=radius_metres,
+            request_fn=request_fn,
+        )
+        enriched_candidates = candidate_result.get("results", [])
+        output["iconic_candidates"] = enriched_candidates
+        output["iconic_candidate_access_enrichment"] = {
+            **(candidate_result.get("visitor_access_enrichment") or {}),
+            "candidate_count": len(enriched_candidates),
+            "visitor_access_confirmed_total": 0,
+            "itinerary_eligibility_changed": False,
+            "note": (
+                "Nearby mapped infrastructure is supporting research evidence only. "
+                "It does not establish a connected route, public visitor access, "
+                "an entrance, an operating service, opening hours or seasonal availability. "
+                "Country-wide candidates remain outside the normal attraction inventory."
+            ),
+        }
+
     return output
