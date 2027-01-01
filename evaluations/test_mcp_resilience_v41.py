@@ -61,6 +61,15 @@ class MCPResilienceV41Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"ok": True})
         self.assertEqual(call.await_count, 2)
 
+    async def test_multi_destination_research_timeout_is_not_replayed(self):
+        call = AsyncMock(side_effect=MCPTimeoutError("research aggregate timed out"))
+        with patch("mcp_server.client._call_once", new=call):
+            with self.assertRaises(MCPTimeoutError):
+                await call_mcp_tool_async(
+                    "travel_research_multiple", {}, config=self.config(max_attempts=2)
+                )
+        self.assertEqual(call.await_count, 1)
+
     async def test_retry_exhaustion_raises_last_transient_error(self):
         call = AsyncMock(side_effect=MCPConnectionError("offline"))
         with patch("mcp_server.client._call_once", new=call):
