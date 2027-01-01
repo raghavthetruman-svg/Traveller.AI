@@ -4,6 +4,9 @@ from datetime import date
 from pathlib import Path
 import html
 import textwrap
+import logging
+
+from ui.error_handling import workflow_error_message, technical_error_summary
 
 from streamlit_searchbox import st_searchbox
 from tools.destination_resolver import search_destination_suggestions
@@ -14,6 +17,8 @@ from agents.theme_selection import resolve_theme_selection
 # Main Application
 # Author: Raghavendran GR
 # ==========================================================
+
+logger = logging.getLogger("traveller_ai.streamlit")
 
 st.set_page_config(
     page_title="Traveller.AI | Thoughtful Journeys",
@@ -57,30 +62,24 @@ def render_html(content):
 # ==========================================================
 
 def search_destination_options(search_term: str):
-    """
-    Use the same simple, proven search callback as autocomplete_smoke_test.py.
-    Exceptions are intentionally not swallowed during diagnosis: if the main
-    app encounters a resolver error, Streamlit should show the real traceback.
-    """
+    """Return destination suggestions without exposing database exceptions."""
     term = (search_term or "").strip()
     if len(term) < 3:
         return []
-
-    records = search_destination_suggestions(term, limit=10)
+    try:
+        records = search_destination_suggestions(term, limit=10)
+    except Exception:
+        logger.exception("Destination autocomplete lookup failed.")
+        st.session_state["destination_autocomplete_error"] = True
+        return []
+    st.session_state.pop("destination_autocomplete_error", None)
     options = []
-
     for record in records:
         name = record.get("name") or record.get("country_name") or "Unknown destination"
         entity_type = (record.get("entity_type") or "place").title()
         country = record.get("country_name")
-
-        if country and entity_type.lower() != "country":
-            label = f"{name} — {entity_type} · {country}"
-        else:
-            label = f"{name} — {entity_type}"
-
+        label = f"{name} — {entity_type} · {country}" if country and entity_type.lower() != "country" else f"{name} — {entity_type}"
         options.append((label, record))
-
     return options
 
 
@@ -124,15 +123,18 @@ def render_travel_workflow_result(workflow_result):
         return
 
     if status != "completed":
-        st.error(workflow_result.get("error", "The travel workflow could not be completed."))
+        st.error(workflow_error_message(workflow_result))
         if workflow_result.get("research_failures"):
             st.write("Destinations that could not be researched:")
             for name in workflow_result["research_failures"]:
                 st.write(f"• {name}")
         st.info("No itinerary has been presented as complete. You can try again later or refine the destination.")
-        with st.expander("Technical details"):
+        with st.expander("Technical diagnostics (for troubleshooting)"):
+            st.caption("These details can help diagnose a problem. The message above is the traveller-facing explanation.")
             st.json({
                 "failed_stage": workflow_result.get("failed_stage", workflow_result.get("stage")),
+                "error_category": workflow_result.get("error_category"),
+                "error_retryable": workflow_result.get("error_retryable"),
                 "errors": workflow_result.get("errors", []),
                 "messages": workflow_result.get("messages", []),
             })
@@ -724,10 +726,9 @@ with st.container(border=True):
 
     if st.session_state.get("destination_autocomplete_error"):
         st.warning(
-            "Destination suggestions could not be loaded from the database. "
-            "You can still enter a destination manually, but it will need "
-            "verification during planning. Details: "
-            + st.session_state["destination_autocomplete_error"]
+            "Destination suggestions are temporarily unavailable. You can still "
+            "enter a destination manually; Traveller.AI will attempt to verify it "
+            "before research begins."
         )
 
     # Keep the rest of the trip inputs in the form so they are submitted together.
@@ -999,7 +1000,13 @@ with st.container(border=True):
                     render_travel_workflow_result(st.session_state["travel_workflow_result"])
 
             except Exception as error:
-                st.error(f"Could not prepare the Traveller.AI workflow: {type(error).__name__}: {error}")
+                logger.exception("Unexpected exception while preparing the Traveller.AI workflow.")
+                st.error(
+                    "Traveller.AI could not prepare your destination research. Please check "
+                    "your destination and try again. If the problem continues, try again later."
+                )
+                with st.expander("Technical diagnostics (for troubleshooting)"):
+                    st.code(technical_error_summary(error))
 
 
 # Hub review is deliberately separated from the submitted form. The verified
@@ -1025,23 +1032,33 @@ if pending_preparation:
         if not selected_hubs:
             st.warning("Please select at least one research hub.")
         else:
-            from orchestration.traveller_workflow_langgraph import complete_travel_workflow
-            with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
-                workflow_result = complete_travel_workflow(
-                    prepared_state=pending_preparation,
-                    selected_destinations=selected_hubs,
-                    progress_callback=status_box.write,
+            try:
+                from orchestration.traveller_workflow_langgraph import complete_travel_workflow
+                with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
+                    workflow_result = complete_travel_workflow(
+                        prepared_state=pending_preparation,
+                        selected_destinations=selected_hubs,
+                        progress_callback=status_box.write,
+                    )
+                    if workflow_result.get("status") == "completed":
+                        status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
+                    elif workflow_result.get("status") == "needs_clarification":
+                        status_box.update(label="A little more information is needed.", state="complete", expanded=True)
+                    else:
+                        status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
+                st.session_state["travel_workflow_result"] = workflow_result
+                st.session_state.pop("travel_pending_preparation", None)
+                st.session_state.pop("travel_pending_hubs", None)
+                render_travel_workflow_result(workflow_result)
+            except Exception as error:
+                logger.exception("Unexpected exception while completing the Traveller.AI workflow.")
+                st.error(
+                    "Traveller.AI could not finish researching your selected locations and "
+                    "building the itinerary. Your request has not been presented as a "
+                    "completed plan. Please try again."
                 )
-                if workflow_result.get("status") == "completed":
-                    status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)
-                elif workflow_result.get("status") == "needs_clarification":
-                    status_box.update(label="A little more information is needed.", state="complete", expanded=True)
-                else:
-                    status_box.update(label="The planning workflow stopped.", state="error", expanded=True)
-            st.session_state["travel_workflow_result"] = workflow_result
-            st.session_state.pop("travel_pending_preparation", None)
-            st.session_state.pop("travel_pending_hubs", None)
-            render_travel_workflow_result(workflow_result)
+                with st.expander("Technical diagnostics (for troubleshooting)"):
+                    st.code(technical_error_summary(error))
 
 
 
