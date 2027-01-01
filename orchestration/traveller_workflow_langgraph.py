@@ -474,11 +474,40 @@ def _enrich_access(state: TravellerWorkflowState):
         }
         research_result["iconic_candidate_route_assessment"] = route_assessment
 
+    # V3.5: consolidate discovery, geographic screening, access and route
+    # evidence into a separate review view. This never changes candidate
+    # inventory or itinerary eligibility.
+    try:
+        from agents.iconic_candidate_evidence import consolidate_iconic_candidate_evidence
+        evidence_consolidation = consolidate_iconic_candidate_evidence(research_result)
+        if not isinstance(evidence_consolidation, dict):
+            raise TypeError(
+                "Iconic candidate evidence consolidator must return a dictionary; "
+                f"received {type(evidence_consolidation).__name__}."
+            )
+    except Exception as error:
+        evidence_consolidation = {
+            "status": "failed",
+            "candidate_count": len(research_result.get("iconic_candidates", []))
+            if isinstance(research_result.get("iconic_candidates"), list) else 0,
+            "itinerary_eligible_total": 0,
+            "candidates": [],
+            "warnings": [
+                "Iconic candidate evidence consolidation failed; ordinary itinerary planning continued.",
+                f"{type(error).__name__}: {error}",
+            ],
+        }
+    research_result = copy.deepcopy(research_result)
+    research_result["iconic_candidate_evidence_consolidation"] = evidence_consolidation
+
     result = updates["result"]
     result["research_result"] = research_result
     result["iconic_candidate_route_assessment"] = route_assessment
+    result["iconic_candidate_evidence_consolidation"] = evidence_consolidation
     if route_assessment.get("status") == "failed":
         result.setdefault("warnings", []).extend(route_assessment.get("warnings", []))
+    if evidence_consolidation.get("status") == "failed":
+        result.setdefault("warnings", []).extend(evidence_consolidation.get("warnings", []))
     return {"result": result, "research_result": research_result, "next_step": "planning"}
 
 
