@@ -23,6 +23,13 @@ class FakeResponse:
 
 
 class OfficialEvidenceV37Tests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        public_dns = [(None, None, None, None, ("93.184.216.34", 443))]
+        self.dns_patch = patch("agents.iconic_candidate_official_evidence.socket.getaddrinfo", return_value=public_dns)
+        self.dns_patch.start()
+        self.addCleanup(self.dns_patch.stop)
+
     def test_extracts_only_explicit_jsonld_facts(self):
         html = '<script type="application/ld+json">{"@context":"https://schema.org","@type":"TouristAttraction","name":"Example Museum","isAccessibleForFree":true,"openingHours":"Mo-Su 09:00-17:00"}</script>'
         records = _extract_jsonld(html)
@@ -35,9 +42,9 @@ class OfficialEvidenceV37Tests(unittest.TestCase):
 
     def test_reads_wikidata_official_website_claim(self):
         payload = {"entities": {"Q123": {"claims": {"P856": [
-            {"mainsnak": {"datavalue": {"value": "https://museum.example"}}}
+            {"mainsnak": {"datavalue": {"value": "https://museum.org"}}}
         ]}}}}
-        self.assertEqual(_official_website_from_entity(payload, "Q123"), "https://museum.example")
+        self.assertEqual(_official_website_from_entity(payload, "Q123"), "https://museum.org")
 
     def test_missing_qid_is_skipped_without_network_when_disabled(self):
         client = Mock()
@@ -52,7 +59,7 @@ class OfficialEvidenceV37Tests(unittest.TestCase):
         client = Mock()
         client.get.side_effect = [
             FakeResponse(payload={"entities": {"Q123": {"claims": {"P856": [
-                {"mainsnak": {"datavalue": {"value": "https://museum.example"}}}
+                {"mainsnak": {"datavalue": {"value": "https://museum.org"}}}
             ]}}}}),
             FakeResponse(
                 text='<script type="application/ld+json">{"@type":"TouristAttraction","name":"Example Museum","isAccessibleForFree":true}</script>'

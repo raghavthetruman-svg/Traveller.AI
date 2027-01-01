@@ -538,7 +538,7 @@ def _enrich_access(state: TravellerWorkflowState):
         result.setdefault("warnings", []).extend(route_assessment.get("warnings", []))
     if evidence_consolidation.get("status") == "failed":
         result.setdefault("warnings", []).extend(evidence_consolidation.get("warnings", []))
-    if official_source_evidence.get("status") == "failed":
+    if official_source_evidence.get("status") in {"failed", "partial"}:
         result.setdefault("warnings", []).extend(official_source_evidence.get("warnings", []))
     return {"result": result, "research_result": research_result, "next_step": "planning"}
 
