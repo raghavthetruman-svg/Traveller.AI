@@ -569,10 +569,14 @@ def _retrieve_travel_knowledge(state: TravellerWorkflowState):
     else:
         try:
             from rag.travel_knowledge_service import TravelKnowledgeService
+            from rag.destination_aware_retrieval import retrieve_destination_aware
 
             service = TravelKnowledgeService()
-            knowledge_result = service.search(
+            knowledge_result = retrieve_destination_aware(
+                service=service,
                 query=state.get("user_request", ""),
+                request_result=state.get("request_result") or {},
+                research_destinations=state.get("destinations") or [],
                 top_k=5,
             )
 
@@ -590,9 +594,10 @@ def _retrieve_travel_knowledge(state: TravellerWorkflowState):
                 }
             else:
                 knowledge_result = copy.deepcopy(knowledge_result)
-                knowledge_result["status"] = (
-                    "completed" if knowledge_result.get("success") else "failed"
-                )
+                if not knowledge_result.get("status"):
+                    knowledge_result["status"] = (
+                        "completed" if knowledge_result.get("success") else "failed"
+                    )
 
         except Exception as error:
             knowledge_result = {
@@ -612,8 +617,10 @@ def _retrieve_travel_knowledge(state: TravellerWorkflowState):
 
     if knowledge_result.get("success"):
         result.setdefault("messages", []).append(
-            f"Retrieved {knowledge_result.get('result_count', 0)} travel knowledge passage(s)."
+            f"Retrieved {knowledge_result.get('result_count', 0)} destination-relevant travel knowledge passage(s)."
         )
+        if knowledge_result.get("warnings"):
+            result.setdefault("warnings", []).extend(knowledge_result["warnings"])
     elif state.get("use_rag", False):
         result.setdefault("warnings", []).append(
             "Travel knowledge retrieval was unavailable; itinerary planning continued without RAG context."

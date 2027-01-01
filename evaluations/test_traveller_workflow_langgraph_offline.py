@@ -35,7 +35,7 @@ class WorkflowHarness:
         }
         self.destinations = destinations if destinations is not None else [
             {"name": "Lucerne", "country_name": "Switzerland", "country_code": "CH",
-             "latitude": 47.05, "longitude": 8.30}
+             "destination_scope": "city", "latitude": 47.05, "longitude": 8.30}
         ]
         self.skipped = skipped or []
         self.preparation_error = preparation_error
@@ -79,6 +79,13 @@ class WorkflowHarness:
         }
 
     def modules(self):
+        # Use the real destination-aware retrieval planner with the mocked
+        # knowledge service below. This keeps the offline workflow test aligned
+        # with the production import path while avoiding database/provider calls.
+        destination_aware_module = importlib.import_module(
+            "rag.destination_aware_retrieval"
+        )
+
         def analyse(text):
             self.events.append("request")
             return self.request_result
@@ -131,8 +138,10 @@ class WorkflowHarness:
                 raise RuntimeError("mock RAG outage")
 
             class FakeTravelKnowledgeService:
-                def search(inner_self, query, top_k=5):
-                    self.events.append("rag_retrieval")
+                def search(inner_self, query, top_k=5, destination=None,
+                           country=None, include_region_cities=False):
+                    self.events.append(("rag_retrieval", destination, country,
+                                        include_region_cities))
                     if isinstance(self.knowledge_result, Exception):
                         raise self.knowledge_result
                     return self.knowledge_result
@@ -188,6 +197,7 @@ class WorkflowHarness:
             "rag.travel_knowledge_service": module_with(
                 "rag.travel_knowledge_service",
                 TravelKnowledgeService=knowledge_service_factory),
+            "rag.destination_aware_retrieval": destination_aware_module,
         }
 
 
@@ -384,18 +394,28 @@ class TravellerWorkflowOfflineTests(unittest.TestCase):
         harness = WorkflowHarness()
         result = self.run_with_harness(harness, use_rag=True)
         self.assertEqual(result["status"], "completed")
-        self.assertEqual(harness.events.count("rag_retrieval"), 1)
-        self.assertEqual(
-            harness.planner_kwargs["travel_knowledge_context"],
-            harness.knowledge_result["results"]
-        )
+        self.assertEqual(sum(1 for event in harness.events if isinstance(event, tuple) and event[0] == "rag_retrieval"), 2)
+        actual_context = harness.planner_kwargs["travel_knowledge_context"]
+        original_results = harness.knowledge_result["results"]
+
+        # V4.0 deliberately annotates each passage with the retrieval scope
+        # (city, region, or country). Verify that the original passage content
+        # is preserved while the new provenance field is added.
+        self.assertEqual(len(actual_context), len(original_results))
+        for actual, original in zip(actual_context, original_results):
+            self.assertEqual(
+                {key: value for key, value in actual.items()
+                 if key != "retrieval_scope"},
+                original,
+            )
+            self.assertIn(actual.get("retrieval_scope"), {"city", "region", "country"})
 
     def test_disabled_rag_does_not_pass_context_to_planner(self):
         harness = WorkflowHarness()
         result = self.run_with_harness(harness, use_rag=False)
         self.assertEqual(result["status"], "completed")
         self.assertNotIn("travel_knowledge_context", harness.planner_kwargs)
-        self.assertNotIn("rag_retrieval", harness.events)
+        self.assertFalse(any(isinstance(event, tuple) and event[0] == "rag_retrieval" for event in harness.events))
 
     def test_empty_rag_results_continue_without_context(self):
         harness = WorkflowHarness(knowledge_result={
