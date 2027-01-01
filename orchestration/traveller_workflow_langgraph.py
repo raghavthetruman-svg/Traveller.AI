@@ -435,8 +435,50 @@ def _enrich_access(state: TravellerWorkflowState):
         }
     if not isinstance(research_result, dict):
         raise TypeError(f"Visitor Access Enrichment must return a dictionary; received {type(research_result).__name__}.")
+
+    # V3.4: assess country-wide iconic candidates after access enrichment.
+    # This is deliberately a separate evidence layer: route evidence does not
+    # promote candidates into the ordinary attraction inventory or itinerary.
+    route_assessment = None
+    try:
+        from agents.iconic_candidate_route_assessor import (
+            assess_iconic_candidate_route_feasibility,
+        )
+        route_assessment = assess_iconic_candidate_route_feasibility(
+            research_result=research_result
+        )
+        if not isinstance(route_assessment, dict):
+            raise TypeError(
+                "Iconic candidate route assessor must return a dictionary; "
+                f"received {type(route_assessment).__name__}."
+            )
+        research_result = copy.deepcopy(research_result)
+        research_result["iconic_candidate_route_assessment"] = route_assessment
+    except Exception as error:
+        # Optional candidate assessment must never block ordinary itinerary
+        # planning or discard the research/access evidence already collected.
+        research_result = copy.deepcopy(research_result)
+        route_assessment = {
+            "status": "failed",
+            "candidate_count": len(research_result.get("iconic_candidates", []))
+            if isinstance(research_result.get("iconic_candidates"), list) else 0,
+            "route_assessed_total": 0,
+            "route_unavailable_total": 0,
+            "deferred_total": 0,
+            "itinerary_eligible_total": 0,
+            "candidates": [],
+            "warnings": [
+                "Iconic candidate route assessment failed; ordinary itinerary planning continued.",
+                f"{type(error).__name__}: {error}",
+            ],
+        }
+        research_result["iconic_candidate_route_assessment"] = route_assessment
+
     result = updates["result"]
     result["research_result"] = research_result
+    result["iconic_candidate_route_assessment"] = route_assessment
+    if route_assessment.get("status") == "failed":
+        result.setdefault("warnings", []).extend(route_assessment.get("warnings", []))
     return {"result": result, "research_result": research_result, "next_step": "planning"}
 
 
