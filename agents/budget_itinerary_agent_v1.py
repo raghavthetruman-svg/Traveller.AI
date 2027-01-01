@@ -1420,18 +1420,47 @@ def create_travel_plan(
                 + ", ".join(missing_categories)
             )
 
-    # Step 2A: Conservatively evaluate country-wide iconic candidates.
-    # This is a screening/reporting step only: un-routed candidates must not
-    # enter the LLM's schedulable attraction inventory.
-    from agents.iconic_candidate_evaluator import evaluate_countrywide_iconic_candidates
-    iconic_candidate_evaluation = evaluate_countrywide_iconic_candidates(
-        research_result, duration_days=trip_details.get("duration_days")
+    # Step 2A (V3.6): assess source-attributed evidence and prepare only
+    # fully verified iconic candidates for the same planner inventory as POIs.
+    # The current discovery/enrichment providers do not create the required
+    # independent verification records, so candidates remain excluded unless
+    # a trusted upstream source explicitly supplies them.
+    from agents.iconic_candidate_eligibility import (
+        evaluate_iconic_candidate_eligibility,
+        prepare_eligible_iconic_places,
+    )
+    iconic_candidate_eligibility = evaluate_iconic_candidate_eligibility(
+        research_result,
+        trip_start_date=trip_details.get("start_date"),
+        trip_end_date=trip_details.get("end_date"),
+    )
+    eligible_iconic_places = prepare_eligible_iconic_places(
+        iconic_candidate_eligibility, research_result
     )
 
-    # Step 3: Prepare and screen attraction information.
-    research_places = prepare_research_places(
-        research_result
-    )
+    # Step 3: Prepare ordinary researched attractions, then append only
+    # evidence-eligible iconic candidates. Keep ordinary POI behaviour intact.
+    ordinary_results = research_result.get("results", [])
+    if isinstance(ordinary_results, list) and ordinary_results:
+        research_places = prepare_research_places(research_result)
+    else:
+        research_places = []
+    existing_keys = set()
+    for place in research_places:
+        qid = place.get("wikidata_id") or place.get("wikidata_qid")
+        if qid:
+            existing_keys.add("wikidata:" + str(qid).strip().upper())
+        else:
+            name = re.sub(r"\s+", " ", str(place.get("name") or "").strip()).casefold()
+            existing_keys.add("name:" + name)
+    for place in eligible_iconic_places:
+        qid = place.get("iconic_candidate_id")
+        name_key = "name:" + re.sub(r"\s+", " ", str(place.get("name") or "").strip()).casefold()
+        if qid in existing_keys or name_key in existing_keys:
+            continue
+        research_places.append(place)
+        existing_keys.add(qid)
+        existing_keys.add(name_key)
 
     research_places, excluded_attractions = screen_research_places(
         research_places
@@ -1618,7 +1647,7 @@ def create_travel_plan(
             "note": "No dietary preference was supplied in the travel request."
         }
 
-    additional_warnings.extend(iconic_candidate_evaluation.get("warnings", []))
+    additional_warnings.extend(iconic_candidate_eligibility.get("warnings", []))
     final_warnings = normalise_planning_warnings(
         itinerary["planning_warnings"] + additional_warnings,
         budget_allocation
@@ -1638,7 +1667,10 @@ def create_travel_plan(
         "dietary_planning": dietary_planning,
         "planning_warnings": final_warnings,
         "excluded_attractions": excluded_attractions,
-        "iconic_candidate_evaluation": iconic_candidate_evaluation,
+        "iconic_candidate_eligibility": iconic_candidate_eligibility,
+        # Backward-compatible result key retained for existing app consumers.
+        "iconic_candidate_evaluation": iconic_candidate_eligibility,
+        "iconic_candidates_added_to_inventory": len(eligible_iconic_places),
         # Internal screened inventory used by deterministic post-safety reallocation.
         # This is not a new source of facts; it preserves the Research Agent evidence.
         "_planner_research_inventory": research_places,
