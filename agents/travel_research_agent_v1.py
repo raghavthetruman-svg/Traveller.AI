@@ -2211,6 +2211,7 @@ def research_multiple_destinations(
     seen_destinations = set()
     iconic_candidates_by_country = {}
     iconic_discovery_warnings = []
+    destination_timings = []
 
     print("\n" + "=" * 65)
     print("TRAVELLER.AI - MULTI-DESTINATION RESEARCH + COUNTRY-WIDE ICONIC DISCOVERY")
@@ -2285,6 +2286,7 @@ def research_multiple_destinations(
         # Preserve all existing discovery, routing and accessibility
         # behaviour. A failed city is recorded without discarding cities
         # that were researched successfully earlier in this run.
+        destination_started = time.monotonic()
         try:
             result = research_nearby_places(
                 destination_name=display_name,
@@ -2302,11 +2304,29 @@ def research_multiple_destinations(
                 "error": str(error)
             }
             failed_destinations.append(failure)
+            destination_timings.append({
+                "destination": display_name,
+                "duration_seconds": round(time.monotonic() - destination_started, 3),
+                "status": "failed",
+                "error_type": type(error).__name__,
+            })
             print(
                 f"Research failed for {display_name}: "
                 f"{type(error).__name__}: {error}"
             )
             continue
+
+        destination_timings.append({
+            "destination": display_name,
+            "duration_seconds": round(time.monotonic() - destination_started, 3),
+            "status": "completed",
+            "places_discovered": result.get("places_discovered", 0),
+        })
+        print(
+            f"Research timing: {display_name} "
+            f"{destination_timings[-1]['duration_seconds']:.3f}s "
+            f"status=completed places={result.get('places_discovered', 0)}"
+        )
 
         # Explicitly attach destination identity to each attraction.
         # This is the key safeguard for multi-city itinerary planning.
@@ -2419,6 +2439,7 @@ def research_multiple_destinations(
         "destinations_researched": len(destination_results),
         "destinations_failed": len(failed_destinations),
         "failed_destinations": failed_destinations,
+        "destination_timings": destination_timings,
         "destination_results": destination_results,
         "iconic_candidates": combined_iconic_candidates,
         "iconic_candidates_discovered_total": len(combined_iconic_candidates),

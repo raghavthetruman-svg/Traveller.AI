@@ -7,6 +7,7 @@ import textwrap
 import logging
 
 from ui.error_handling import workflow_error_message, technical_error_summary
+from ui.trip_dates import calculate_trip_duration
 from observability.performance import performance_summary
 
 from streamlit_searchbox import st_searchbox
@@ -65,7 +66,7 @@ def render_html(content):
 def search_destination_options(search_term: str):
     """Return destination suggestions without exposing database exceptions."""
     term = (search_term or "").strip()
-    if len(term) < 3:
+    if len(term) < 2:
         return []
     try:
         records = search_destination_suggestions(term, limit=10)
@@ -740,73 +741,69 @@ render_html("""
 
 with st.container(border=True):
 
-    # IMPORTANT:
-    # The autocomplete must remain OUTSIDE st.form().
-    # Streamlit forms batch widget changes until submission, which prevents
-    # the searchbox from receiving live keystrokes and refreshing suggestions.
+    # Live location and date widgets are intentionally outside the form.
+    # Streamlit forms defer updates until submit and therefore cannot refresh
+    # autocomplete suggestions or the derived duration while the user types.
     destination_selection = st_searchbox(
         search_function=search_destination_options,
         placeholder="Type a destination (e.g. Switzerland, Lucerne, Goa)",
-        label="Destination",
-        default=None,
-        default_use_searchterm=False,
-        rerun_on_update=True,
-        debounce=300,
-        key="traveller_destination_search",
+        label="Destination", default=None, default_use_searchterm=False,
+        rerun_on_update=True, debounce=300, key="traveller_destination_search",
     )
-
-    destination, selected_destination_record = get_destination_selection(
-        destination_selection
-    )
-
+    destination, selected_destination_record = get_destination_selection(destination_selection)
     if st.session_state.get("destination_autocomplete_error"):
-        st.warning(
-            "Destination suggestions are temporarily unavailable. You can still "
-            "enter a destination manually; Traveller.AI will attempt to verify it "
-            "before research begins."
-        )
+        st.caption("Destination suggestions are temporarily unavailable; manual entry is still supported.")
 
-    # Keep the rest of the trip inputs in the form so they are submitted together.
+    st.markdown("**When would you like to travel?**")
+    date_col1, date_col2, date_col3 = st.columns([1, 1, 1])
+    with date_col1:
+        travel_start_date = st.date_input(
+            "Start date (optional)", value=None, min_value=date.today(),
+            help="Leave blank if your dates are flexible."
+        )
+    with date_col2:
+        travel_end_date = st.date_input(
+            "End date (optional)", value=None, min_value=date.today(),
+            help="When both dates are selected, trip duration is calculated automatically."
+        )
+    with date_col3:
+        calculated_duration = calculate_trip_duration(travel_start_date, travel_end_date)
+        if calculated_duration is not None:
+            duration = calculated_duration
+            st.metric("Trip duration", f"{duration} days", help="Calculated automatically from the selected dates, inclusive.")
+        elif travel_start_date and travel_end_date:
+            duration = 7
+            st.error("End date must be on or after the start date.")
+        else:
+            duration = st.number_input("Duration (days)", min_value=1, max_value=60, value=7,
+                                       help="Used only when both travel dates are not provided.")
+
+    # These searchable location controls are outside the form for live suggestions.
+    location_col1, location_col2 = st.columns(2)
+    with location_col1:
+        origin_selection = st_searchbox(
+            search_function=search_destination_options,
+            placeholder="e.g. Bengaluru", label="Starting city (optional)",
+            default=None, default_use_searchterm=False, rerun_on_update=True,
+            debounce=300, key="traveller_origin_search",
+        )
+        origin_city, _origin_record = get_destination_selection(origin_selection)
+    with location_col2:
+        return_city_selection = st_searchbox(
+            search_function=search_destination_options,
+            placeholder="e.g. Zurich", label="Final departure city (optional)",
+            default=None, default_use_searchterm=False, rerun_on_update=True,
+            debounce=300, key="traveller_return_city_search",
+        )
+        return_departure_city, _return_city_record = get_destination_selection(return_city_selection)
+
     with st.form("travel_search_form"):
-
-        col1, col2, col3, col4 = st.columns(
-            [1.2, 1.2, 0.9, 1.2]
-        )
-
+        st.markdown("**Budget and travellers**")
+        col1, col2 = st.columns(2)
         with col1:
-            travel_start_date = st.date_input(
-                "Start date (optional)", value=None, min_value=date.today(),
-                help="Leave blank if your dates are flexible. Duration-only planning is supported."
-            )
-
+            budget = st.number_input("Total budget (₹)", min_value=5000, value=200000, step=5000)
         with col2:
-            travel_end_date = st.date_input(
-                "End date (optional)", value=None, min_value=date.today(),
-                help="Optional. If both dates are selected, the trip duration is calculated inclusively."
-            )
-
-        with col3:
-            duration = st.number_input(
-                "Duration (days)", min_value=1, max_value=60, value=7
-            )
-
-        with col4:
-
-            budget = st.number_input(
-                "Total budget (₹)",
-                min_value=5000,
-                value=200000,
-                step=5000
-            )
-
-        with col4:
-
-            travellers = st.number_input(
-                "Travellers",
-                min_value=1,
-                max_value=20,
-                value=2
-            )
+            travellers = st.number_input("Travellers", min_value=1, max_value=20, value=2)
 
         theme_options = [
             "Nature & Landscapes", "Adventure & Outdoors", "Culture & Heritage",
@@ -815,86 +812,44 @@ with st.container(border=True):
             "Family & Kids",
         ]
         mix_all_themes = st.checkbox(
-            "Mix of all themes",
-            value=False,
-            help=(
-                "Consider every theme, but prioritise only the themes that have "
-                "relevant researched experiences at your destination."
-            ),
+            "Mix of all themes", value=False,
+            help="Consider every theme, prioritising only relevant researched experiences."
         )
         individual_theme_selection = st.multiselect(
-            "What kind of experiences interest you? (Select multiple)",
-            options=theme_options,
-            disabled=mix_all_themes,
-            help=(
-                "Choose one or more themes. Select 'Mix of all themes' instead "
-                "to consider all destination-relevant themes. Leave both blank "
-                "for a balanced itinerary."
-            ),
+            "Travel interests", options=theme_options, disabled=mix_all_themes,
+            help="Select multiple interests, or choose Mix of all themes."
         )
         selected_themes, theme_selection_mode = resolve_theme_selection(
-            theme_options,
-            individual_theme_selection,
-            mix_all=mix_all_themes,
+            theme_options, individual_theme_selection, mix_all=mix_all_themes,
         )
 
-        extra_col1, extra_col2 = st.columns([1, 1])
-
-        with extra_col1:
-            origin_city = st.text_input(
-                "Starting city (optional)",
-                placeholder="e.g. Bengaluru"
-            )
-
-        with extra_col2:
-            dietary_preference = st.selectbox(
-                "Food preference",
-                [
-                    "No preference",
-                    "Vegetarian (no egg)",
-                    "Vegetarian (eggs acceptable)",
-                    "Vegan"
-                ],
-                index=0
-            )
+        st.markdown("**Food preference**")
+        dietary_preference = st.selectbox(
+            "Food preference",
+            ["No preference", "Vegetarian (no egg)", "Vegetarian (eggs acceptable)", "Vegan"],
+            index=0,
+        )
 
         st.markdown("**Return journey (optional)**")
         return_col1, return_col2 = st.columns(2)
         with return_col1:
-            return_departure_city = st.text_input(
-                "Final departure city",
-                placeholder="e.g. Zurich",
-                help="City you will leave from on the final day."
-            )
             return_departure_time = st.text_input(
-                "Return departure time (24-hour HH:MM)",
-                placeholder="e.g. 18:30",
-                help="This is your flight/train home, not an inter-city transfer. Leave blank to use the 16:00 local-time planning default."
+                "Return departure time (24-hour HH:MM)", placeholder="e.g. 18:30",
+                help="Your flight/train home, not an inter-city transfer."
             )
             return_departure_point = st.text_input(
-                "Airport or station name",
-                placeholder="e.g. Zurich Airport"
+                "Airport or station name", placeholder="e.g. Zurich Airport"
             )
         with return_col2:
             return_departure_point_type = st.selectbox(
-                "Departure point type",
-                options=["Not specified", "airport", "station"],
-                index=0,
-                help="Used to preserve a suitable check-in/boarding buffer."
+                "Departure point type", options=["Not specified", "airport", "station"], index=0,
             )
             return_departure_transfer_minutes = st.number_input(
-                "Estimated transfer to departure point (minutes)",
-                min_value=0,
-                max_value=360,
-                value=None,
-                step=5,
-                help="Your estimate from the final accommodation/area to the airport or station. This remains required for final-day shopping/café planning; the 16:00 default does not replace it."
+                "Estimated transfer to departure point (minutes)", min_value=0, max_value=360,
+                value=None, step=5,
+                help="Optional estimate from your final accommodation/area to the airport or station."
             )
-
-        submitted = st.form_submit_button(
-            "Plan my journey →",
-            use_container_width=True
-        )
+        submitted = st.form_submit_button("Plan my journey →", use_container_width=True)
 
     if submitted:
 

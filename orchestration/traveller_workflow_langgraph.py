@@ -354,14 +354,19 @@ def _research_destinations(state: TravellerWorkflowState):
         # retries. This keeps MCP-enabled research on a single execution path.
         from mcp_server.client import call_mcp_tool
 
+        from orchestration.mcp_research_batch import research_destinations_individually
+
         def research_function(*, destinations, search_radius_metres, max_places_per_destination):
-            return call_mcp_tool(
-                "travel_research_multiple",
-                {
-                    "destinations_json": json.dumps(destinations, ensure_ascii=False),
-                    "search_radius_metres": search_radius_metres,
-                    "max_places_per_destination": max_places_per_destination,
-                },
+            # Isolate MCP calls by destination. A slow or unavailable provider
+            # for one city can no longer cancel research already completed for
+            # the other cities. Each call retains the established aggregator,
+            # including country-wide iconic discovery and destination grouping.
+            return research_destinations_individually(
+                destinations=destinations,
+                search_radius_metres=search_radius_metres,
+                max_places_per_destination=max_places_per_destination,
+                call_tool=call_mcp_tool,
+                progress_callback=state.get("progress_callback"),
             )
 
         initial = research_function(

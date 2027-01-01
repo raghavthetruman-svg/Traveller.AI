@@ -192,8 +192,12 @@ async def call_mcp_tool_async(
     config = config or MCPClientConfig.from_environment()
     started = time.monotonic()
     last_error: MCPClientError | None = None
+    # Multi-destination research is an expensive, read-only aggregate operation.
+    # Replaying the entire request after a long timeout repeats all prior work.
+    # Keep one bounded attempt; callers can explicitly retry from the UI.
+    attempt_limit = 1 if tool_name == "travel_research_multiple" else config.max_attempts
 
-    for attempt in range(1, config.max_attempts + 1):
+    for attempt in range(1, attempt_limit + 1):
         remaining = config.overall_timeout - (time.monotonic() - started)
         if remaining <= 0:
             raise MCPTimeoutError(f"Overall MCP deadline of {config.overall_timeout:.1f}s was exceeded.")
@@ -215,8 +219,8 @@ async def call_mcp_tool_async(
                 logger.warning("MCP failed tool=%s category=%s retryable=false", tool_name, exc.category)
                 raise
         logger.warning("MCP attempt failed tool=%s category=%s attempt=%d/%d",
-                       tool_name, last_error.category, attempt, config.max_attempts)
-        if attempt < config.max_attempts:
+                       tool_name, last_error.category, attempt, attempt_limit)
+        if attempt < attempt_limit:
             delay = config.retry_backoff * (2 ** (attempt - 1))
             if config.overall_timeout - (time.monotonic() - started) <= delay:
                 break
@@ -224,7 +228,7 @@ async def call_mcp_tool_async(
 
     assert last_error is not None
     logger.error("MCP exhausted tool=%s category=%s attempts=%d elapsed_seconds=%.3f",
-                 tool_name, last_error.category, config.max_attempts, time.monotonic() - started)
+                 tool_name, last_error.category, attempt_limit, time.monotonic() - started)
     raise last_error
 
 
