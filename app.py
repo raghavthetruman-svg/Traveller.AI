@@ -7,6 +7,7 @@ import textwrap
 
 from streamlit_searchbox import st_searchbox
 from tools.destination_resolver import search_destination_suggestions
+from agents.theme_selection import resolve_theme_selection
 
 # ==========================================================
 # TRAVELLER.AI
@@ -777,10 +778,28 @@ with st.container(border=True):
             "Art & Architecture", "Relaxation & Wellness", "Shopping & City Life",
             "Family & Kids",
         ]
-        selected_themes = st.multiselect(
+        mix_all_themes = st.checkbox(
+            "Mix of all themes",
+            value=False,
+            help=(
+                "Consider every theme, but prioritise only the themes that have "
+                "relevant researched experiences at your destination."
+            ),
+        )
+        individual_theme_selection = st.multiselect(
             "What kind of experiences interest you? (Select multiple)",
             options=theme_options,
-            help="Choose more than one. Leave this blank for a balanced itinerary.",
+            disabled=mix_all_themes,
+            help=(
+                "Choose one or more themes. Select 'Mix of all themes' instead "
+                "to consider all destination-relevant themes. Leave both blank "
+                "for a balanced itinerary."
+            ),
+        )
+        selected_themes, theme_selection_mode = resolve_theme_selection(
+            theme_options,
+            individual_theme_selection,
+            mix_all=mix_all_themes,
         )
 
         extra_col1, extra_col2 = st.columns([1, 1])
@@ -867,11 +886,21 @@ with st.container(border=True):
                 f"Food preference: {dietary_preference}. "
                 if dietary_preference != "No preference" else ""
             )
-            theme_text = (
-                "Preferred travel themes: " + ", ".join(selected_themes) + ". "
-                if selected_themes else
-                "No specific travel themes selected; create a balanced itinerary. "
-            )
+            if theme_selection_mode == "mix_all":
+                theme_text = (
+                    "Travel theme preference: MIX OF ALL THEMES. Consider the full "
+                    "theme range, but include and prioritise only themes supported "
+                    "by relevant researched experiences at this destination. "
+                    "Do not invent experiences to fill a theme. "
+                )
+            elif selected_themes:
+                theme_text = (
+                    "Preferred travel themes: " + ", ".join(selected_themes) + ". "
+                )
+            else:
+                theme_text = (
+                    "No specific travel themes selected; create a balanced itinerary. "
+                )
             user_request = (
                 f"DESTINATION TO VISIT: {destination.strip()}. "
                 f"STARTING CITY / ORIGIN ONLY (not a destination): {origin_city.strip() if origin_city.strip() else 'Not provided'}. "
@@ -896,6 +925,7 @@ with st.container(border=True):
                 "origin_city": origin_city.strip() or None,
                 "dietary_preference": dietary_preference,
                 "selected_themes": selected_themes,
+                "theme_selection_mode": theme_selection_mode,
                 "return_departure_city": return_departure_city.strip() or None,
                 "return_departure_time": return_departure_time.strip() or None,
                 "return_departure_point": return_departure_point.strip() or None,
