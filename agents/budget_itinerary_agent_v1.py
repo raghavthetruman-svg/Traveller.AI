@@ -562,9 +562,6 @@ def build_itinerary_prompt(
             "return_departure_city": trip_details.get("return_departure_city"),
             "return_departure_time": trip_details.get("return_departure_time") or "16:00",
             "return_departure_time_source": trip_details.get("return_departure_time_source", "default_assumption" if not trip_details.get("return_departure_time") else "traveller_supplied"),
-            "return_departure_point": trip_details.get("return_departure_point"),
-            "return_departure_point_type": trip_details.get("return_departure_point_type"),
-            "return_departure_transfer_minutes": trip_details.get("return_departure_transfer_minutes"),
         },
         "selected_themes": list(selected_themes or []),
         "theme_selection_mode": "balanced" if not selected_themes else "personalised",
@@ -665,13 +662,12 @@ STRICT RULES:
 23B. Do not change a day's destination merely to accommodate an attraction from another city. Omit the mismatched attraction instead.
 23C. The final day is a checkout/departure day by default. Never schedule remote mountains, hikes or long-distance excursions on the final day.
 23D. Keep route-only travel modest. Do not combine attractions whose supplied research-base travel estimates indicate long or remote journeys.
-23E. The final day should be a light shopping and city-lookaround day in the final researched hub, ONLY when final_day_departure_plan contains a valid return departure city, HH:MM departure time (use 16:00 local time when the traveller omitted it), named airport/station, point type and traveller-supplied transfer duration. The 16:00 default is an assumption and must be disclosed; it does not fill in any other missing departure detail. The departure city must exactly match the final day's researched destination (case-insensitive). Otherwise leave the final day clear and explain which departure details are missing.
-23E(a). Prioritise the best-known/prominent shopping venue or shopping area represented in available_attractions for the final hub, then nearby researched cafés/restaurants and genuinely light city lookarounds. Use only named researched places; do not invent a shopping district or claim a venue is famous unless the supplied research supports that description. Keep the route compact and avoid remote or strenuous attractions.
-23E(i). Sightseeing and shopping must END no later than three hours before the return departure time, regardless of whether the departure point is an airport or station. Therefore, when no departure time was supplied, the assumed 16:00 departure creates a firm 13:00 sightseeing cutoff. When an explicit departure time was supplied, calculate the cutoff as departure time minus 3 hours. After that cutoff, the traveller should begin the return transfer. The traveller-supplied transfer duration is displayed as an estimate and is not subtracted a second time from the sightseeing cutoff. Keep the morning experience to a maximum of 4 hours, starting no earlier than 08:00; if less than 60 minutes is available, leave the final day clear.
+23E. The final day must contain a relaxed city morning in the departure hub when a sightseeing window exists. Honour an explicitly supplied return departure city. If none was supplied, use the selected final researched hub and disclose that assumption. If no return departure time was supplied, assume 16:00 local time and disclose it. End all sightseeing three hours before departure: the default 16:00 departure therefore creates a firm 13:00 cutoff; for an explicit departure time, subtract three hours. Do not calculate, display or claim a precise transfer departure time. Plan the final morning around researched shopping venues, cafés, restaurants and nearby light city attractions, with time for a meal. Keep the morning to a maximum of four hours, starting no earlier than 08:00; if less than 60 minutes is available, leave the final day clear.
+23E(a). Prioritise prominent researched shopping venues, then nearby researched cafés/restaurants and light city attractions. Keep the route compact and avoid remote or strenuous attractions.
 23E(ii). Use only researched available_attractions whose OSM tags identify a shopping venue (shop=mall/department_store/marketplace/shopping_centre/clothes/books/gift/general/supermarket) or a café/restaurant (amenity=cafe/restaurant/food_court). Do not invent a shopping district, café or restaurant.
-23E(iii). Do not infer the hotel-to-shopping or shopping-to-departure-point journey. The transfer duration is a traveller-supplied estimate, not a live route calculation. In daily_notes, state the exact sightseeing cutoff and tell the traveller to stop sightseeing and begin the return transfer at that time. Clearly identify whether 16:00 is an assumed departure or the departure time was traveller-supplied.
+23E(iii). In daily_notes, state the sightseeing cutoff and disclose whether 16:00 is assumed or traveller-supplied. Do not include transfer-duration calculations or a precise leave-at time.
 23J. Provide a chronological daily schedule. For each attraction, include start_time and end_time in 24-hour HH:MM format and a planned_duration_minutes value. These are itinerary planning estimates unless an explicit trusted source is supplied; never describe them as verified opening hours or official visit durations. Include realistic meal/rest gaps in daily_notes or schedule_blocks, without inventing named restaurants. Avoid overlapping activity times. On the final day, every activity must end at or before the calculated three-hour-before-departure cutoff.
-23F. Group each researched city into one continuous block of days. Do not alternate between cities after a transfer has taken place.
+23F. Group each researched city into one continuous block of days. Do not alternate between cities after a transfer has taken place. The final destination block must be the return_departure_city supplied in final_day_departure_plan. When the departure city is the default, it is the most populous verified research hub selected by Traveller.AI. Allocate the preceding days so the traveller reaches this hub before the final morning; never schedule a long cross-country transfer on departure day. If the supplied departure city is not among verified_destinations, do not substitute another city or invent city attractions; flag that the departure city needs research before a final-morning city plan can be confirmed.
 23G. When changing cities, make the transfer day primarily a transfer day. Only include a nearby, light activity when it is clearly practical and does not depend on an unverified mountain access route.
 23H. Do not fill several days with similar mountain/peak/natural-feature attractions. Prefer a varied itinerary with city, heritage, cultural, nature and flexible/rest time where the researched inventory supports them.
 23I. When the researched inventory contains them, prioritise museums, historic landmarks, galleries, parks/gardens and other visitor-oriented city attractions before remote peaks. Do not treat a route to a mountain coordinate as a visitor route.
@@ -751,50 +747,43 @@ def parse_llm_json(raw_response):
 # ---------------------------------------------------------
 
 def _final_day_shopping_window(trip_details, day_destination):
-    """Return the final-day shopping window and firm transfer-start cutoff.
+    """Return the simple final-morning sightseeing window.
 
-    The sightseeing cutoff is always three hours before departure. If the
-    traveller omitted the departure time, the 16:00 default gives a 13:00
-    cutoff. Transfer duration is displayed as a traveller estimate after the
-    cutoff; it is not deducted again from the three-hour rule.
+    The return departure time defaults to 16:00. Sightseeing ends three
+    hours before departure. Transfer calculations are deliberately outside
+    this planning rule; no precise transfer start time is generated here.
     """
     details = trip_details if isinstance(trip_details, dict) else {}
-    city = details.get("return_departure_city")
+    supplied_city = details.get("return_departure_city")
+    city = supplied_city.strip() if isinstance(supplied_city, str) and supplied_city.strip() else day_destination
     supplied_time = details.get("return_departure_time")
-    time_text = supplied_time or "16:00"
-    point = details.get("return_departure_point")
-    point_type = details.get("return_departure_point_type")
-    transfer = details.get("return_departure_transfer_minutes")
+    time_text = supplied_time.strip() if isinstance(supplied_time, str) and supplied_time.strip() else "16:00"
 
-    if not all(isinstance(value, str) and value.strip() for value in (city, time_text, point)):
+    if not isinstance(city, str) or not city.strip() or not isinstance(day_destination, str):
         return None
-    if point_type not in {"airport", "station"}:
+    if city.strip().casefold() != day_destination.strip().casefold():
         return None
-    if not isinstance(transfer, int) or isinstance(transfer, bool) or not 0 <= transfer <= 360:
-        return None
-    if not isinstance(day_destination, str) or city.strip().casefold() != day_destination.strip().casefold():
-        return None
-    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time_text.strip()):
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time_text):
         return None
 
     departure_minutes = int(time_text[:2]) * 60 + int(time_text[3:])
     cutoff_minutes = departure_minutes - 180
     if cutoff_minutes < 9 * 60:
         return None
+
     available = min(240, cutoff_minutes - 8 * 60)
     if available < 60:
         return None
     cutoff_text = f"{cutoff_minutes // 60:02d}:{cutoff_minutes % 60:02d}"
     return {
         "available_minutes": available,
-        "transfer_minutes": transfer,
-        "checkin_buffer_minutes": 180,
-        "departure_time": time_text.strip(),
-        "departure_time_source": details.get("return_departure_time_source", "default_assumption" if not supplied_time else "traveller_supplied"),
-        "departure_point": point.strip(),
-        "departure_point_type": point_type,
+        "departure_time": time_text,
+        "departure_time_source": details.get(
+            "return_departure_time_source",
+            "default_assumption" if not supplied_time else "traveller_supplied",
+        ),
+        "departure_city_source": details.get("return_departure_city_source", "traveller_supplied" if supplied_city else "default_most_populous_verified_hub"),
         "sightseeing_cutoff_time": cutoff_text,
-        "transfer_start_time": cutoff_text,
     }
 
 
@@ -959,8 +948,10 @@ def validate_itinerary(
                 used_minutes += planned
             raw_activities = safe_final
             if raw_activities:
+                source_note = " (default assumption)" if final_day_window["departure_time_source"] == "default_assumption" else " (traveller-supplied)"
                 warnings.append(
-                    f"Final-day sightseeing ends by {final_day_window['sightseeing_cutoff_time']}. Begin the return transfer then. The {final_day_window['transfer_minutes']}-minute transfer is traveller-estimated, not live-routed. Departure is {final_day_window['departure_time']} ({'assumed' if final_day_window['departure_time_source'] == 'default_assumption' else 'traveller-supplied'})."
+                    f"Final-day shopping and café sightseeing must finish by {final_day_window['sightseeing_cutoff_time']}. "
+                    f"Return departure is {final_day_window['departure_time']}{source_note}."
                 )
 
         for activity in raw_activities:
@@ -1147,28 +1138,18 @@ def validate_itinerary(
             final_day_plan = _final_day_shopping_window(trip_details, verified_day_destination)
             if final_day_plan:
                 cutoff = final_day_plan["sightseeing_cutoff_time"]
-                assumption_text = " (16:00 is the default planning assumption)" if final_day_plan["departure_time_source"] == "default_assumption" else ""
-                transfer_note = (
-                    f"Stop sightseeing by {cutoff} and begin the return transfer to "
-                    f"{final_day_plan['departure_point']} ({final_day_plan['departure_point_type']}). "
-                    f"Departure is {final_day_plan['departure_time']}{assumption_text}. "
-                    f"The {final_day_plan['transfer_minutes']}-minute transfer is traveller-estimated, not live-routed."
+                assumption_text = " (16:00 is the default planning assumption)" if final_day_plan["departure_time_source"] == "default_assumption" else " (traveller-supplied time)"
+                departure_city_text = (
+                    "the traveller-specified departure city"
+                    if final_day_plan["departure_city_source"] == "traveller_supplied"
+                    else "the most populous verified research hub, selected as the default departure city"
                 )
-                if transfer_note not in daily_notes:
-                    daily_notes = (daily_notes + " " + transfer_note).strip()
-            elif not validated_activities:
-                missing = []
-                details = trip_details if isinstance(trip_details, dict) else {}
-                if not details.get("return_departure_city"):
-                    missing.append("final departure city")
-                if not details.get("return_departure_point"):
-                    missing.append("airport/station name")
-                if details.get("return_departure_point_type") not in {"airport", "station"}:
-                    missing.append("airport/station type")
-                if details.get("return_departure_transfer_minutes") is None:
-                    missing.append("estimated transfer duration")
-                if missing:
-                    warnings.append("Final-day shopping was not scheduled because these details are missing: " + ", ".join(missing) + ". The day remains reserved for checkout and departure.")
+                final_day_note = (
+                    f"Final morning planned in {departure_city_text}. Finish shopping, café visits and sightseeing by {cutoff}. "
+                    f"Return departure is {final_day_plan['departure_time']}{assumption_text}."
+                )
+                if final_day_note not in daily_notes:
+                    daily_notes = (daily_notes + " " + final_day_note).strip()
 
         validated_days.append({
             "day": expected_day,
@@ -1428,18 +1409,22 @@ def create_travel_plan(
     from agents.iconic_candidate_eligibility import (
         evaluate_iconic_candidate_eligibility,
         prepare_eligible_iconic_places,
+        prepare_recommended_iconic_places,
     )
     iconic_candidate_eligibility = evaluate_iconic_candidate_eligibility(
         research_result,
         trip_start_date=trip_details.get("start_date"),
         trip_end_date=trip_details.get("end_date"),
     )
-    eligible_iconic_places = prepare_eligible_iconic_places(
+    # Keep iconic discoveries visible as recommendation candidates even when
+    # trip-date access evidence is incomplete. The screening stage retains
+    # uncertain access as provisional and still excludes known restrictions.
+    eligible_iconic_places = prepare_recommended_iconic_places(
         iconic_candidate_eligibility, research_result
     )
 
-    # Step 3: Prepare ordinary researched attractions, then append only
-    # evidence-eligible iconic candidates. Keep ordinary POI behaviour intact.
+    # Step 3: Prepare ordinary researched attractions, then append iconic
+    # recommendation candidates with explicit visit-feasibility warnings.
     ordinary_results = research_result.get("results", [])
     if isinstance(ordinary_results, list) and ordinary_results:
         research_places = prepare_research_places(research_result)
@@ -1566,7 +1551,7 @@ def create_travel_plan(
         additional_warnings.extend(str(item) for item in final_day_warnings if item)
     elif trip_details.get("return_departure_time_source") == "default_assumption":
         additional_warnings.append(
-            "No return departure time was supplied; Traveller.AI used the 16:00 local-time default. This is a planning assumption, not a confirmed ticket time. Other departure details are still required before a final-day shopping/café visit can be scheduled."
+            "No return departure time was supplied; Traveller.AI used the 16:00 local-time default, with final-day sightseeing ending at 13:00. This is a planning assumption, not a confirmed ticket time."
         )
 
     if not trip_details.get("origin_city"):

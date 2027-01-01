@@ -48,14 +48,15 @@ class FinalDayDepartureTests(unittest.TestCase):
         self.assertEqual(result["return_departure_time"], "18:30")
         self.assertEqual(result["return_departure_time_source"], "traveller_supplied")
 
-    def test_default_time_does_not_replace_missing_departure_point_or_transfer(self):
+    def test_default_time_allows_final_day_sightseeing_without_transfer_details(self):
         details = dict(self.trip_details)
         details.pop("return_departure_time")
         details["return_departure_point"] = None
         details["return_departure_transfer_minutes"] = None
         normalised = normalise_trip_details({"trip_details": details})
         self.assertEqual(normalised["return_departure_time"], "16:00")
-        self.assertIsNone(_final_day_shopping_window(normalised, "Zurich"))
+        window = _final_day_shopping_window(normalised, "Zurich")
+        self.assertEqual(window["sightseeing_cutoff_time"], "13:00")
 
     def test_default_time_can_be_used_when_other_departure_details_are_complete(self):
         details = dict(self.trip_details)
@@ -66,10 +67,11 @@ class FinalDayDepartureTests(unittest.TestCase):
         self.assertEqual(window["departure_time"], "16:00")
         self.assertEqual(window["departure_time_source"], "default_assumption")
 
-    def test_incomplete_departure_details_do_not_enable_final_day_shopping(self):
+    def test_missing_transfer_duration_does_not_block_final_day_sightseeing(self):
         details = dict(self.trip_details)
         details["return_departure_transfer_minutes"] = None
-        self.assertIsNone(_final_day_shopping_window(details, "Zurich"))
+        window = _final_day_shopping_window(details, "Zurich")
+        self.assertEqual(window["sightseeing_cutoff_time"], "15:30")
 
     def test_departure_city_must_match_final_researched_city(self):
         self.assertIsNone(_final_day_shopping_window(self.trip_details, "Lucerne"))
@@ -77,7 +79,8 @@ class FinalDayDepartureTests(unittest.TestCase):
     def test_sightseeing_cutoff_is_three_hours_before_explicit_departure(self):
         window = _final_day_shopping_window(self.trip_details, "Zurich")
         self.assertEqual(window["sightseeing_cutoff_time"], "15:30")
-        self.assertEqual(window["transfer_start_time"], "15:30")
+        self.assertNotIn("transfer_start_time", window)
+        self.assertNotIn("transfer_minutes", window)
         self.assertEqual(window["available_minutes"], 240)
 
     def test_default_1600_departure_creates_1300_cutoff(self):

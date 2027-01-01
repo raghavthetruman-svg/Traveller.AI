@@ -4,6 +4,7 @@ import unittest
 from agents.iconic_candidate_eligibility import (
     evaluate_iconic_candidate_eligibility,
     prepare_eligible_iconic_places,
+    prepare_recommended_iconic_places,
 )
 
 
@@ -93,6 +94,25 @@ class IconicCandidateEligibilityV36Tests(unittest.TestCase):
         self.assertEqual(places[0]["name"], eligible["name"])
         self.assertTrue(places[0]["is_iconic_candidate"])
         self.assertIsNotNone(places[0]["iconic_eligibility_evidence"])
+
+
+    def test_iconic_candidate_without_date_access_evidence_remains_recommendable(self):
+        candidate = self._verified()
+        candidate.pop("opening_hours_evidence")
+        candidate.pop("seasonal_availability_evidence")
+        research = {"iconic_candidates": [candidate]}
+        assessment = evaluate_iconic_candidate_eligibility(research)
+        places = prepare_recommended_iconic_places(assessment, research)
+        self.assertEqual(len(places), 1)
+        self.assertEqual(places[0]["iconic_recommendation_status"], "recommendation_only_pending_visit_feasibility")
+        self.assertEqual(places[0]["planner_access_status"], "needs_confirmation")
+
+    def test_iconic_candidate_with_invalid_coordinates_is_not_recommended(self):
+        candidate = self._verified()
+        candidate["latitude"] = 120
+        research = {"iconic_candidates": [candidate]}
+        assessment = evaluate_iconic_candidate_eligibility(research)
+        self.assertEqual(prepare_recommended_iconic_places(assessment, research), [])
 
     def test_research_input_is_not_mutated(self):
         research = {"iconic_candidates": [self._verified()]}

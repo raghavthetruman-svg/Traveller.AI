@@ -298,7 +298,11 @@ def _prepare_destinations(state: TravellerWorkflowState):
         state, "destination_preparation",
         "Preparing research locations from verified geographic records."
     )
-    from tools.research_destination_builder import build_research_destinations
+    from tools import research_destination_builder
+    build_research_destinations = research_destination_builder.build_research_destinations
+    select_default_departure_hub = getattr(
+        research_destination_builder, "select_default_departure_hub", None
+    )
     try:
         destinations, skipped = build_research_destinations(state["request_result"])
         # Region/country hub lookups happen inside build_research_destinations()
@@ -319,8 +323,16 @@ def _prepare_destinations(state: TravellerWorkflowState):
             "preparation_error": str(error),
         })
         return {"result": result, "next_step": "end"}
+    request_result = copy.deepcopy(state["request_result"])
+    trip_details = request_result.setdefault("trip_details", {})
+    if not trip_details.get("return_departure_city"):
+        default_hub = (select_default_departure_hub(destinations) if callable(select_default_departure_hub) else (destinations[0].get("name") if destinations else None))
+        if default_hub:
+            trip_details["return_departure_city"] = default_hub
+            trip_details["return_departure_city_source"] = "default_most_populous_verified_hub"
     result = updates["result"]
     result["research_destinations"] = destinations
+    result["return_departure_city"] = trip_details.get("return_departure_city")
     result["skipped_destinations"] = skipped
     if skipped:
         names = [item.get("destination") or "Unknown destination" for item in skipped]
@@ -333,13 +345,13 @@ def _prepare_destinations(state: TravellerWorkflowState):
                 + ". Please clarify them before planning. The workflow will not silently omit requested destinations."
             ],
         })
-        return {"result": result, "destinations": destinations, "skipped": skipped, "next_step": "end"}
+        return {"result": result, "request_result": request_result, "destinations": destinations, "skipped": skipped, "next_step": "end"}
     if state.get("workflow_mode") == "prepare":
         result["status"] = "ready_for_hub_review"
         result["stage"] = "hub_review"
-        return {"result": result, "destinations": destinations,
+        return {"result": result, "request_result": request_result, "destinations": destinations,
                 "skipped": skipped, "next_step": "end"}
-    return {"result": result, "destinations": destinations, "skipped": skipped, "next_step": "research"}
+    return {"result": result, "request_result": request_result, "destinations": destinations, "skipped": skipped, "next_step": "research"}
 
 
 @_safe_node

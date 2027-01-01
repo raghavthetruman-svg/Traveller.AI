@@ -165,3 +165,54 @@ def prepare_eligible_iconic_places(eligibility_result: dict, research_result: di
             "seasonal_availability_evidence": decision["evidence"]["seasonal_availability_evidence"],
         })
     return prepared
+
+
+def prepare_recommended_iconic_places(eligibility_result: dict, research_result: dict) -> list[dict]:
+    """Keep geographically valid discovered icons visible as provisional candidates.
+
+    Significance and visit feasibility are separate decisions. Candidates with
+    usable identity/coordinates remain recommendation candidates even when
+    public-access, opening-hours or seasonal evidence is incomplete. This does
+    not certify access or make them automatically schedulable.
+    """
+    if not isinstance(eligibility_result, dict) or not isinstance(research_result, dict):
+        return []
+    decisions = {item.get("candidate_id"): item for item in eligibility_result.get("candidates", [])
+                 if isinstance(item, dict)}
+    prepared = []
+    for candidate in research_result.get("iconic_candidates", []) or []:
+        if not isinstance(candidate, dict) or not str(candidate.get("name") or "").strip() or not _valid_coordinates(candidate):
+            continue
+        decision = decisions.get(_candidate_key(candidate), {})
+        evidence = decision.get("evidence", {})
+        gaps = decision.get("verification_gaps", [])
+        significance_verified = "significance_not_independently_verified" not in gaps
+        # The countrywide discovery query is itself a candidate-discovery
+        # signal, not proof of public access or date-specific availability.
+        prepared.append({
+            "name": candidate.get("name"),
+            "category": candidate.get("category") or "iconic attraction",
+            "feature_profile": candidate.get("feature_profile"),
+            "feature_type": "iconic_candidate",
+            "research_destination": candidate.get("nearest_research_destination"),
+            "research_country_name": candidate.get("research_country_name"),
+            "research_country_code": candidate.get("country_code"),
+            "tags": candidate.get("tags", {}) or {},
+            "latitude": candidate.get("latitude"),
+            "longitude": candidate.get("longitude"),
+            "straight_line_distance_km": candidate.get("straight_line_distance_km"),
+            "accessibility": candidate.get("accessibility", {}) or {},
+            "visitor_access_enrichment": candidate.get("visitor_access_enrichment", {}) or {},
+            "planner_access_status": "evidence_available" if decision.get("itinerary_eligible") else "needs_confirmation",
+            "planner_access_warning": None if decision.get("itinerary_eligible") else
+                "Iconic recommendation candidate. Confirm public visitor access, seasonal operation, opening schedule and practical routing before scheduling or booking.",
+            "is_iconic_candidate": True,
+            "iconic_recommendation_status": "itinerary_eligible" if decision.get("itinerary_eligible") else "recommendation_only_pending_visit_feasibility",
+            "iconic_significance_verified": significance_verified,
+            "iconic_eligibility_evidence": decision,
+            "significance_verification": evidence.get("significance_verification", {}),
+            "visitor_access_verification": evidence.get("visitor_access_verification", {}),
+            "opening_hours_evidence": evidence.get("opening_hours_evidence", {}),
+            "seasonal_availability_evidence": evidence.get("seasonal_availability_evidence", {}),
+        })
+    return prepared

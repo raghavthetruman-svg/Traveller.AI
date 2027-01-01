@@ -7,6 +7,7 @@ from unittest.mock import patch
 from tools.research_destination_builder import (
     HUB_CANDIDATE_POOL_SIZE, MIN_HUB_SEPARATION_KM,
     _distance_km, _select_diverse_hubs, build_research_destinations,
+    select_default_departure_hub,
 )
 
 
@@ -82,6 +83,64 @@ class HubSelectionTests(unittest.TestCase):
                   for i in range(3)]
         with self.assertRaisesRegex(RuntimeError, "maximum of two"):
             build_research_destinations({"verified_cities": cities})
+
+    def test_default_departure_hub_is_most_populous_verified_research_hub(self):
+        destinations = [
+            {"name": "Regional Hub", "population": 90000},
+            {"name": "Main Hub", "population": 200000},
+        ]
+        self.assertEqual(select_default_departure_hub(destinations), "Main Hub")
+
+    def test_default_departure_hub_uses_first_hub_when_population_ties(self):
+        destinations = [
+            {"name": "First Hub", "population": 100000},
+            {"name": "Second Hub", "population": 100000},
+        ]
+        self.assertEqual(select_default_departure_hub(destinations), "First Hub")
+
+    def test_default_departure_hub_returns_none_without_verified_hubs(self):
+        self.assertIsNone(select_default_departure_hub([]))
+
+    def test_country_hub_records_preserve_population_for_departure_selection(self):
+        resolver = types.ModuleType("tools.destination_resolver")
+        resolver.search_country_hubs = lambda *args, **kwargs: [self.a, self.c]
+        request = {"verified_countries": [{"status": "identified", "country_name": "India",
+            "matches": [{"country_code": "IN", "country_name": "India"}]}]}
+        with patch.dict(sys.modules, {"tools.destination_resolver": resolver}):
+            destinations, _ = build_research_destinations(request)
+        self.assertEqual(select_default_departure_hub(destinations), "Hub A")
+        self.assertEqual(destinations[0]["population"], 200000)
+
+    def test_explicit_departure_city_is_added_as_a_researched_hub(self):
+        resolver = types.ModuleType("tools.destination_resolver")
+        resolver.search_places = lambda name, country_code=None, limit=10: [
+            {"name": "Hub C", "ascii_name": "Hub C", "geoname_id": 3,
+             "country_code": "IN", "country_name": "India", "population": 90000,
+             "latitude": 15.10, "longitude": 74.00}
+        ]
+        resolver.search_country_hubs = lambda *args, **kwargs: [self.a]
+        request = {
+            "verified_countries": [{"status": "identified", "country_name": "India",
+                "matches": [{"country_code": "IN", "country_name": "India"}]}],
+            "trip_details": {"return_departure_city": "Hub C"},
+        }
+        with patch.dict(sys.modules, {"tools.destination_resolver": resolver}):
+            destinations, skipped = build_research_destinations(request)
+        self.assertEqual([item["name"] for item in destinations], ["Hub C", "Hub A"])
+        self.assertEqual(destinations[0]["destination_scope"], "departure_hub")
+        self.assertEqual(skipped, [])
+
+    def test_explicit_departure_city_is_not_silently_replaced_when_unverified(self):
+        resolver = types.ModuleType("tools.destination_resolver")
+        resolver.search_places = lambda *args, **kwargs: []
+        request = {
+            "verified_countries": [{"status": "identified", "country_name": "India",
+                "matches": [{"country_code": "IN", "country_name": "India"}]}],
+            "trip_details": {"return_departure_city": "Unknown City"},
+        }
+        with patch.dict(sys.modules, {"tools.destination_resolver": resolver}):
+            with self.assertRaisesRegex(RuntimeError, "could not be uniquely verified"):
+                build_research_destinations(request)
 
 
 if __name__ == "__main__":

@@ -419,7 +419,11 @@ def run_travel_workflow(
 
         # Build research inputs only from verified database matches.
         stage("destination_preparation", "Preparing research locations from verified geographic records.")
-        from tools.research_destination_builder import build_research_destinations
+        from tools import research_destination_builder
+        build_research_destinations = research_destination_builder.build_research_destinations
+        select_default_departure_hub = getattr(
+            research_destination_builder, "select_default_departure_hub", None
+        )
 
         try:
             destinations, skipped = build_research_destinations(request_result)
@@ -433,7 +437,14 @@ def run_travel_workflow(
                 "preparation_error": str(preparation_error),
             })
             return result
+        trip_details = request_result.setdefault("trip_details", {})
+        if not trip_details.get("return_departure_city"):
+            default_hub = (select_default_departure_hub(destinations) if callable(select_default_departure_hub) else (destinations[0].get("name") if destinations else None))
+            if default_hub:
+                trip_details["return_departure_city"] = default_hub
+                trip_details["return_departure_city_source"] = "default_most_populous_verified_hub"
         result["research_destinations"] = destinations
+        result["return_departure_city"] = trip_details.get("return_departure_city")
         result["skipped_destinations"] = skipped
         if skipped:
             skipped_names = [item.get("destination") or "Unknown destination" for item in skipped]

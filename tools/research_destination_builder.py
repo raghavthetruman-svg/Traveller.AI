@@ -218,6 +218,7 @@ def _as_research_destination(hub: dict[str, Any], country_name: str | None,
         "latitude": hub.get("latitude"),
         "longitude": hub.get("longitude"),
         "geoname_id": hub.get("geoname_id"),
+        "population": _population(hub),
         "destination_scope": scope,
     }
     if region_name is not None:
@@ -225,6 +226,24 @@ def _as_research_destination(hub: dict[str, Any], country_name: str | None,
         result["region_admin1_code"] = admin1_code
     return result
 
+
+
+def select_default_departure_hub(research_destinations: list[dict[str, Any]]) -> str | None:
+    """Choose the most populous verified research hub as the default gateway.
+
+    GeoNames population is the deterministic popularity signal available in the
+    MVP geography database. This does not claim airport/rail service; the hub
+    must already be a verified research destination so the final morning can
+    use its researched city inventory.
+    """
+    candidates = [item for item in (research_destinations or [])
+                  if isinstance(item, dict) and isinstance(item.get("name"), str)
+                  and item["name"].strip()]
+    if not candidates:
+        return None
+    chosen = max(enumerate(candidates),
+                key=lambda pair: (_population(pair[1]), -pair[0]))[1]
+    return chosen["name"].strip()
 
 def build_research_destinations(travel_request_result: dict[str, Any]):
     """Build verified city destinations or expand region/country-only requests.
@@ -278,6 +297,7 @@ def build_research_destinations(travel_request_result: dict[str, Any]):
             "latitude": match.get("latitude"),
             "longitude": match.get("longitude"),
             "geoname_id": match.get("geoname_id"),
+            "population": _population(match),
             "destination_scope": "city",
         })
 
@@ -286,6 +306,49 @@ def build_research_destinations(travel_request_result: dict[str, Any]):
             "The MVP currently supports a maximum of two explicitly selected city bases. "
             "Please narrow the request to two cities or fewer."
         )
+
+    # An explicitly supplied return city is a real destination requirement,
+    # not a hint to silently replace. Resolve and research it when it is not
+    # already among the selected cities, using the same country context.
+    trip_details = travel_request_result.get("trip_details", {}) or {}
+    explicit_departure_city = trip_details.get("return_departure_city")
+    if isinstance(explicit_departure_city, str) and explicit_departure_city.strip():
+        already_present = any(
+            str(item.get("name") or "").casefold() == explicit_departure_city.strip().casefold()
+            for item in destinations
+        )
+        if not already_present:
+            if len(destinations) >= MAX_MVP_RESEARCH_BASES:
+                raise RuntimeError(
+                    f"The specified return departure city '{explicit_departure_city}' cannot be added "
+                    "because the MVP supports at most two researched city bases. Please choose it "
+                    "as one of the two trip cities."
+                )
+            resolver = importlib.import_module("tools.destination_resolver")
+            country_code = (destinations[0].get("country_code") if destinations else None)
+            if not country_code and country_records:
+                country_code = next(iter(country_records))
+            matches = resolver.search_places(explicit_departure_city.strip(), country_code=country_code, limit=10) if country_code else []
+            exact_matches = [item for item in matches if
+                str(item.get("name") or "").casefold() == explicit_departure_city.strip().casefold()
+                and _valid_coordinates(item)
+                and (not country_code or str(item.get("country_code") or "").upper() == str(country_code).upper())]
+            if len(exact_matches) != 1:
+                raise RuntimeError(
+                    f"The specified return departure city '{explicit_departure_city}' could not be uniquely "
+                    "verified in the destination country. Please check the city name or select it as a trip destination."
+                )
+            match = exact_matches[0]
+            _append_unique(destinations, {
+                "name": match.get("ascii_name") or match.get("name"),
+                "country_name": match.get("country_name") or (country_records.get(str(country_code).upper(), {}) or {}).get("country_name"),
+                "country_code": str(match.get("country_code") or country_code).upper(),
+                "latitude": match.get("latitude"),
+                "longitude": match.get("longitude"),
+                "geoname_id": match.get("geoname_id"),
+                "population": _population(match),
+                "destination_scope": "departure_hub",
+            })
 
     # Region expansion: retrieve a broad candidate pool, then select diverse hubs.
     if verified_regions and len(destinations) < MAX_MVP_RESEARCH_BASES:
@@ -312,7 +375,7 @@ def build_research_destinations(travel_request_result: dict[str, Any]):
                 ))
 
     # Country-only expansion: only when no explicit city or region was supplied.
-    if not destinations and not verified_cities and not verified_regions and country_records:
+    if country_records and not verified_cities and not verified_regions and len(destinations) < MAX_MVP_RESEARCH_BASES:
         resolver = importlib.import_module("tools.destination_resolver")
         for code, country in country_records.items():
             slots = MAX_MVP_RESEARCH_BASES - len(destinations)
