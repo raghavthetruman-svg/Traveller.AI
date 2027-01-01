@@ -402,3 +402,14 @@ Never stage `.env` or local credentials. Keep virtual environments, Python cache
 **Build on what works. Validate before changing. Preserve regression coverage.**
 
 Traveller.AI should evolve through controlled, testable iterations toward a reliable and demonstrable travel-planning product.
+
+
+## V4.3 — Execution Time & Performance Observability
+
+- Added central timing instrumentation around every LangGraph node.
+- Records end-to-end duration for `prepare`, `complete`, and `run` workflow entry points.
+- Emits structured log records for node and workflow duration, status, and mode.
+- Exposes a collapsed **Execution performance (diagnostics)** section in the successful Streamlit result, showing total duration and per-node timings.
+- Existing MCP client timing logs continue to report individual tool-call duration, retries, and failures.
+- Instrumentation uses a monotonic performance clock and does not change agent inputs, planning decisions, routing rules, or research safeguards.
+- Added offline tests in `evaluations/test_performance_observability_v43.py`.

@@ -11,11 +11,16 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import logging
 import time
 from decimal import Decimal
 from typing import Any, Callable, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+
+from observability.performance import add_workflow_timing, instrument_node
+
+logger = logging.getLogger('traveller_ai.workflow.performance')
 
 from orchestration.traveller_workflow import (
     _check_destination_integrity,
@@ -759,17 +764,20 @@ def _route_after_node(state: TravellerWorkflowState):
     return state.get("next_step", "end")
 
 
+_instrument_node = instrument_node
+
+
 def build_traveller_workflow_graph():
     """Compile the single graph used by every Traveller.AI execution mode."""
     graph = StateGraph(TravellerWorkflowState)
-    graph.add_node("initialise", _initialise)
-    graph.add_node("analyse_request", _analyse_request)
-    graph.add_node("prepare_destinations", _prepare_destinations)
-    graph.add_node("research_destinations", _research_destinations)
-    graph.add_node("enrich_access", _enrich_access)
-    graph.add_node("retrieve_travel_knowledge", _retrieve_travel_knowledge)
-    graph.add_node("create_itinerary", _create_itinerary)
-    graph.add_node("route_and_validate", _route_and_validate)
+    graph.add_node("initialise", _instrument_node("initialise", _initialise))
+    graph.add_node("analyse_request", _instrument_node("analyse_request", _analyse_request))
+    graph.add_node("prepare_destinations", _instrument_node("prepare_destinations", _prepare_destinations))
+    graph.add_node("research_destinations", _instrument_node("research_destinations", _research_destinations))
+    graph.add_node("enrich_access", _instrument_node("enrich_access", _enrich_access))
+    graph.add_node("retrieve_travel_knowledge", _instrument_node("retrieve_travel_knowledge", _retrieve_travel_knowledge))
+    graph.add_node("create_itinerary", _instrument_node("create_itinerary", _create_itinerary))
+    graph.add_node("route_and_validate", _instrument_node("route_and_validate", _route_and_validate))
 
     graph.add_edge(START, "initialise")
     graph.add_conditional_edges("initialise", _route_after_node, {
@@ -822,8 +830,13 @@ def prepare_travel_workflow(
         "trip_details_override": trip_details_override,
         "use_mcp": bool(use_mcp), "use_rag": bool(use_rag),
     }
+    workflow_started = time.perf_counter()
     final_state = _invoke_graph(initial_state)
     result = final_state.get("result", {})
+    add_workflow_timing(
+        result, "prepare",
+        max(0.0, time.perf_counter() - workflow_started),
+    )
     if result.get("status") != "ready_for_hub_review":
         return {"status": result.get("status", "failed"), "result": result,
                 "prepared_state": None}
@@ -894,11 +907,17 @@ def complete_travel_workflow(
     }
     if not isinstance(initial_state["request_result"], dict):
         raise ValueError("The prepared request data is invalid. Please submit the request again.")
+    workflow_started = time.perf_counter()
     final_state = _invoke_graph(initial_state)
-    return final_state.get("result", {
+    result = final_state.get("result", {
         "status": "failed", "stage": "workflow",
         "error": "The workflow completed without returning a result.", "messages": [],
     })
+    add_workflow_timing(
+        result, "complete",
+        max(0.0, time.perf_counter() - workflow_started),
+    )
+    return result
 
 _TRAVELLER_GRAPH = None
 
@@ -915,6 +934,7 @@ def run_travel_workflow(
     use_rag: bool = False,
 ) -> dict:
     """Run the complete workflow through the shared compiled LangGraph."""
+    workflow_started = time.perf_counter()
     final_state = _invoke_graph({
         "workflow_mode": "run", "user_request": user_request,
         "progress_callback": progress_callback,
@@ -924,9 +944,14 @@ def run_travel_workflow(
         "trip_details_override": trip_details_override,
         "use_mcp": bool(use_mcp), "use_rag": bool(use_rag),
     })
-    return final_state.get("result", {
+    result = final_state.get("result", {
         "status": "failed", "stage": "workflow",
         "error": "LangGraph completed without returning a workflow result.",
         "messages": [],
     })
+    add_workflow_timing(
+        result, "run",
+        max(0.0, time.perf_counter() - workflow_started),
+    )
+    return result
 

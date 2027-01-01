@@ -7,6 +7,7 @@ import textwrap
 import logging
 
 from ui.error_handling import workflow_error_message, technical_error_summary
+from observability.performance import performance_summary
 
 from streamlit_searchbox import st_searchbox
 from tools.destination_resolver import search_destination_suggestions
@@ -147,6 +148,40 @@ def render_travel_workflow_result(workflow_result):
     travel_knowledge = workflow_result.get("travel_knowledge_result", {}) or {}
 
     st.success("Your journey plan is ready.")
+    performance = performance_summary(workflow_result)
+    if performance.get("nodes") or performance.get("workflow_runs"):
+        with st.expander("Execution performance (diagnostics)", expanded=False):
+            total_seconds = performance.get("total_duration_seconds")
+            if isinstance(total_seconds, (int, float)):
+                st.metric("Workflow execution time", f"{total_seconds:.2f} seconds")
+            node_rows = performance.get("nodes", [])
+            if node_rows:
+                st.markdown("**LangGraph stage timings**")
+                st.dataframe(
+                    [
+                        {
+                            "Stage": item.get("node", "Unknown"),
+                            "Duration (seconds)": round(item.get("duration_seconds", 0), 3),
+                        }
+                        for item in node_rows
+                    ],
+                    hide_index=True,
+                    use_container_width=True,
+                )
+            run_rows = performance.get("workflow_runs", [])
+            if run_rows:
+                st.caption(
+                    "Workflow entry-point timings: "
+                    + ", ".join(
+                        f"{item.get('mode', 'run')} {item.get('duration_seconds', 0):.2f}s"
+                        for item in run_rows
+                    )
+                )
+            st.caption(
+                "Stage timings measure the complete LangGraph node, including its internal "
+                "agent and provider calls. MCP client logs separately record tool-call "
+                "duration, retries and failures."
+            )
     st.markdown("### Your journey at a glance")
     st.write(plan.get("trip_title", "Your Traveller.AI journey"))
     if plan.get("planning_summary"):
