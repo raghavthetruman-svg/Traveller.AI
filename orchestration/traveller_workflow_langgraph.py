@@ -94,6 +94,13 @@ def _fail(state: TravellerWorkflowState, error: Exception) -> dict:
         "error": f"{type(error).__name__}: {error}",
         "failed_stage": result.get("stage"),
     })
+    # MCP client exceptions expose stable categories for logs and UI handling.
+    # Keep the original error text and stop research rather than silently
+    # switching to direct-agent execution with potentially different evidence.
+    error_category = getattr(error, "category", None)
+    if isinstance(error_category, str):
+        result["error_category"] = error_category
+        result["error_retryable"] = bool(getattr(error, "retryable", False))
     result.setdefault("errors", []).append(result["error"])
     _notify(state.get("progress_callback"), f"Workflow stopped: {result['error']}")
     return {"result": result, "next_step": "end"}
@@ -432,6 +439,8 @@ def _enrich_access(state: TravellerWorkflowState):
             "status": "failed",
             "warning": "Nearby infrastructure enrichment failed; visitor access remains unverified.",
             "error": f"{type(error).__name__}: {error}",
+            "error_category": getattr(error, "category", "enrichment_error"),
+            "retryable": bool(getattr(error, "retryable", False)),
         }
     if not isinstance(research_result, dict):
         raise TypeError(f"Visitor Access Enrichment must return a dictionary; received {type(research_result).__name__}.")
