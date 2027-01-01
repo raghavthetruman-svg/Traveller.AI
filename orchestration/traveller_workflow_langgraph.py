@@ -500,14 +500,46 @@ def _enrich_access(state: TravellerWorkflowState):
     research_result = copy.deepcopy(research_result)
     research_result["iconic_candidate_evidence_consolidation"] = evidence_consolidation
 
+    # V3.7: discover official website claims and extract explicit structured
+    # facts. This is a research lead only; it never creates V3.6 verified
+    # access/opening/seasonal records or promotes candidate eligibility.
+    try:
+        from agents.iconic_candidate_official_evidence import (
+            discover_official_source_evidence,
+        )
+        official_source_evidence = discover_official_source_evidence(research_result)
+        if not isinstance(official_source_evidence, dict):
+            raise TypeError(
+                "Official-source evidence provider must return a dictionary; "
+                f"received {type(official_source_evidence).__name__}."
+            )
+    except Exception as error:
+        official_source_evidence = {
+            "status": "failed",
+            "candidate_count": len(research_result.get("iconic_candidates", []))
+            if isinstance(research_result.get("iconic_candidates"), list) else 0,
+            "sources_found_total": 0,
+            "structured_data_found_total": 0,
+            "verification_promotions_total": 0,
+            "candidates": [],
+            "warnings": [
+                "Official-source evidence discovery failed; ordinary itinerary planning continued.",
+                f"{type(error).__name__}: {error}",
+            ],
+        }
+    research_result["iconic_candidate_official_source_evidence"] = official_source_evidence
+
     result = updates["result"]
     result["research_result"] = research_result
     result["iconic_candidate_route_assessment"] = route_assessment
     result["iconic_candidate_evidence_consolidation"] = evidence_consolidation
+    result["iconic_candidate_official_source_evidence"] = official_source_evidence
     if route_assessment.get("status") == "failed":
         result.setdefault("warnings", []).extend(route_assessment.get("warnings", []))
     if evidence_consolidation.get("status") == "failed":
         result.setdefault("warnings", []).extend(evidence_consolidation.get("warnings", []))
+    if official_source_evidence.get("status") == "failed":
+        result.setdefault("warnings", []).extend(official_source_evidence.get("warnings", []))
     return {"result": result, "research_result": research_result, "next_step": "planning"}
 
 
