@@ -430,6 +430,24 @@ def _research_destinations(state: TravellerWorkflowState):
     )
     if not isinstance(research_result, dict):
         raise TypeError(f"Research retry returned {type(research_result).__name__}; expected a dictionary.")
+    if state.get("use_mcp", False):
+        # Country-wide iconic discovery is deliberately performed once here,
+        # not inside every isolated MCP server process for each destination.
+        # Keep the workflow resilient when an offline adapter/test harness does
+        # not expose the optional discovery helper: local destination research
+        # remains valid and must still reach enrichment/planning.
+        try:
+            from agents.travel_research_agent_v1 import discover_countrywide_iconic_places_wikidata
+            from orchestration.mcp_research_batch import attach_countrywide_iconic_candidates
+            research_result = attach_countrywide_iconic_candidates(
+                research_result, destinations, discover_countrywide_iconic_places_wikidata
+            )
+        except (ImportError, AttributeError) as error:
+            warning = (
+                "Country-wide iconic discovery was unavailable; destination research was preserved: "
+                f"{type(error).__name__}: {error}"
+            )
+            research_result.setdefault("research_warnings", []).append(warning)
     result = retry_updates["result"]
     result["research_result"] = research_result
     if research_result.get("research_status") != "completed":

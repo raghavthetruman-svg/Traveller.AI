@@ -11,6 +11,7 @@ avoids loading external providers until a tool is actually called.
 from __future__ import annotations
 
 import json
+import inspect
 import logging
 import sys
 from contextlib import redirect_stdout
@@ -223,12 +224,23 @@ def research_multiple_destinations_tool(
 
     from agents.travel_research_agent_v1 import research_multiple_destinations
 
+    research_kwargs = {
+        "destinations": destinations,
+        "search_radius_metres": search_radius_metres,
+        "max_places_per_destination": max_places_per_destination,
+    }
+    # Keep compatibility with existing adapters and test doubles that expose
+    # the original three-argument contract. The production agent supports the
+    # optional flag and can therefore defer country-wide discovery to workflow.
+    try:
+        parameters = inspect.signature(research_multiple_destinations).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "include_countrywide_iconic" in parameters:
+        research_kwargs["include_countrywide_iconic"] = False
+
     with redirect_stdout(sys.stderr):
-        result = research_multiple_destinations(
-            destinations=destinations,
-            search_radius_metres=search_radius_metres,
-            max_places_per_destination=max_places_per_destination,
-        )
+        result = research_multiple_destinations(**research_kwargs)
     return _json_safe(result)
 
 
