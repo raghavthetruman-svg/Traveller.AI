@@ -59,6 +59,60 @@ def render_html(content):
 
 
 
+def render_live_workflow_update(placeholder, event):
+    """Render real workflow outputs as graph nodes finish, not just status text."""
+    if not placeholder or not isinstance(event, dict):
+        return
+    node = event.get("node", "")
+    state = event.get("state") or {}
+    result = state.get("result") or {}
+    research = state.get("research_result") or result.get("research_result") or {}
+    plan = state.get("plan_result") or result.get("plan_result") or {}
+
+    with placeholder.container():
+        if node == "research_destinations" and isinstance(research, dict):
+            st.markdown("### Research results are ready")
+            st.write(
+                f"{research.get('destinations_researched', 0)} destination(s) researched; "
+                f"{research.get('places_discovered_total', 0)} places discovered. "
+                "Visitor-access checks and itinerary planning are continuing."
+            )
+            destinations = research.get("destinations", []) or research.get("destination_results", []) or []
+            for item in destinations[:2]:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("display_name") or item.get("name") or "Researched destination"
+                places = item.get("places", []) or item.get("attractions", []) or []
+                st.markdown(f"**{name}**")
+                if places:
+                    st.write(" · ".join(
+                        str(place.get("name") or place.get("title") or "Place")
+                        for place in places[:6] if isinstance(place, dict)
+                    ))
+        elif node == "enrich_access":
+            st.info("Initial destination research is displayed above. Visitor-access evidence has now been collected; travel knowledge and itinerary planning are continuing.")
+        elif node == "retrieve_travel_knowledge":
+            knowledge = state.get("travel_knowledge_result") or result.get("travel_knowledge_result") or {}
+            count = knowledge.get("result_count", 0) if isinstance(knowledge, dict) else 0
+            st.info(f"Travel knowledge retrieval completed ({count} passage(s)). Itinerary planning is continuing.")
+        elif node == "create_itinerary" and isinstance(plan, dict):
+            st.markdown("### Draft itinerary is ready")
+            if plan.get("trip_title"):
+                st.write(plan["trip_title"])
+            days = plan.get("itinerary", []) or []
+            st.write(f"The planner has prepared {len(days)} itinerary day(s). Final route validation is continuing.")
+            for day in days[:2]:
+                if isinstance(day, dict):
+                    st.markdown(f"**{day.get('day_label') or day.get('day') or 'Day'}**")
+                    activities = day.get("activities", []) or []
+                    for activity in activities[:4]:
+                        if isinstance(activity, dict):
+                            label = activity.get("activity") or activity.get("name") or activity.get("title")
+                            if label:
+                                st.write(f"• {label}")
+
+
+
 # ==========================================================
 # DESTINATION AUTOCOMPLETE
 # ==========================================================
@@ -956,9 +1010,11 @@ with st.container(border=True):
                                     "travel_style": None, "other": []},
                 }
                 with st.status("Checking your destination and preparing research hubs...", expanded=True) as status_box:
+                    live_updates = st.empty()
                     preparation = prepare_travel_workflow(
                         user_request=user_request,
                         progress_callback=status_box.write,
+                        state_callback=lambda event: render_live_workflow_update(live_updates, event),
                         expected_destination=destination.strip(),
                         origin_city=origin_city.strip() or None,
                         selected_themes=selected_themes,
@@ -1025,10 +1081,12 @@ if pending_preparation:
             try:
                 from orchestration.traveller_workflow_langgraph import complete_travel_workflow
                 with st.status("Researching your selected locations and building the itinerary...", expanded=True) as status_box:
+                    live_updates = st.empty()
                     workflow_result = complete_travel_workflow(
                         prepared_state=pending_preparation,
                         selected_destinations=selected_hubs,
                         progress_callback=status_box.write,
+                        state_callback=lambda event: render_live_workflow_update(live_updates, event),
                     )
                     if workflow_result.get("status") == "completed":
                         status_box.update(label="Your journey plan is ready.", state="complete", expanded=False)

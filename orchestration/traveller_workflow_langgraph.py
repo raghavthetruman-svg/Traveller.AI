@@ -33,6 +33,7 @@ class TravellerWorkflowState(TypedDict, total=False):
     user_request: str
     workflow_mode: str
     progress_callback: Optional[Callable[[str], None]]
+    state_callback: Optional[Callable[[dict], None]]
     expected_destination: Optional[str]
     origin_city: Optional[str]
     selected_themes: list[str]
@@ -819,11 +820,33 @@ def build_traveller_workflow_graph():
 
 
 def _invoke_graph(state: TravellerWorkflowState) -> dict:
-    """Invoke the shared compiled graph and return its final state."""
+    """Stream node updates while retaining the final accumulated graph state.
+
+    The state callback runs synchronously on the caller's thread. Streamlit can
+    therefore update placeholders safely without calling Streamlit from a
+    worker thread. Callback failures are isolated from workflow execution.
+    """
     global _TRAVELLER_GRAPH
     if _TRAVELLER_GRAPH is None:
         _TRAVELLER_GRAPH = build_traveller_workflow_graph()
-    return _TRAVELLER_GRAPH.invoke(state)
+
+    accumulated = dict(state)
+    state_callback = state.get("state_callback")
+    for update in _TRAVELLER_GRAPH.stream(state, stream_mode="updates"):
+        if not isinstance(update, dict):
+            continue
+        for node_name, node_update in update.items():
+            if isinstance(node_update, dict):
+                accumulated.update(node_update)
+                if callable(state_callback):
+                    try:
+                        state_callback({
+                            "node": str(node_name),
+                            "state": copy.deepcopy(accumulated),
+                        })
+                    except Exception:
+                        logger.exception("Workflow state callback failed; continuing workflow.")
+    return accumulated
 
 
 def prepare_travel_workflow(
@@ -836,11 +859,12 @@ def prepare_travel_workflow(
     trip_details_override: Optional[dict] = None,
     use_mcp: bool = False,
     use_rag: bool = False,
+    state_callback: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Run request verification and hub preparation through the shared graph."""
     initial_state: TravellerWorkflowState = {
         "workflow_mode": "prepare", "user_request": user_request,
-        "progress_callback": progress_callback,
+        "progress_callback": progress_callback, "state_callback": state_callback,
         "expected_destination": expected_destination, "origin_city": origin_city,
         "selected_themes": selected_themes or [],
         "selected_destination": selected_destination,
@@ -878,6 +902,7 @@ def complete_travel_workflow(
     prepared_state: dict,
     selected_destinations: list[dict],
     progress_callback: Optional[Callable[[str], None]] = None,
+    state_callback: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Resume the same graph after validating the traveller's hub selection."""
     if not isinstance(prepared_state, dict):
@@ -911,7 +936,7 @@ def complete_travel_workflow(
     initial_state: TravellerWorkflowState = {
         "workflow_mode": "complete",
         "user_request": prepared_state.get("user_request", ""),
-        "progress_callback": progress_callback,
+        "progress_callback": progress_callback, "state_callback": state_callback,
         "expected_destination": prepared_state.get("expected_destination"),
         "origin_city": prepared_state.get("origin_city"),
         "selected_themes": prepared_state.get("selected_themes") or [],
@@ -949,12 +974,13 @@ def run_travel_workflow(
     trip_details_override: Optional[dict] = None,
     use_mcp: bool = False,
     use_rag: bool = False,
+    state_callback: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Run the complete workflow through the shared compiled LangGraph."""
     workflow_started = time.perf_counter()
     final_state = _invoke_graph({
         "workflow_mode": "run", "user_request": user_request,
-        "progress_callback": progress_callback,
+        "progress_callback": progress_callback, "state_callback": state_callback,
         "expected_destination": expected_destination, "origin_city": origin_city,
         "selected_themes": selected_themes or [],
         "selected_destination": selected_destination,
