@@ -370,16 +370,33 @@ def _research_destinations(state: TravellerWorkflowState):
         from orchestration.mcp_research_batch import research_destinations_individually
 
         def research_function(*, destinations, search_radius_metres, max_places_per_destination):
-            # Isolate MCP calls by destination. A slow or unavailable provider
-            # for one city can no longer cancel research already completed for
-            # the other cities. Each call retains the established aggregator,
-            # including country-wide iconic discovery and destination grouping.
+            # Isolate MCP calls by destination and publish each validated result
+            # immediately. UI callbacks are best-effort and never affect research.
+            def publish_destination(event):
+                callback = state.get("state_callback")
+                if not callable(callback):
+                    return
+                partial = {
+                    "research_status": "partial",
+                    "destinations_requested": event.get("total_destinations", len(destinations)),
+                    "destinations_researched": event.get("completed_index", 0) if event.get("status") != "failed" else max(0, event.get("completed_index", 0) - 1),
+                    "destinations_failed": 1 if event.get("status") == "failed" else 0,
+                    "destinations": [event.get("destination")] if isinstance(event.get("destination"), dict) else [],
+                    "destination_results": [event.get("destination")] if isinstance(event.get("destination"), dict) else [],
+                    "destination_event": event,
+                }
+                try:
+                    callback({"node": "research_destination", "state": {"research_result": partial}})
+                except Exception:
+                    logger.exception("Destination research callback failed; continuing workflow.")
+
             return research_destinations_individually(
                 destinations=destinations,
                 search_radius_metres=search_radius_metres,
                 max_places_per_destination=max_places_per_destination,
                 call_tool=call_mcp_tool,
                 progress_callback=state.get("progress_callback"),
+                destination_callback=publish_destination,
             )
 
         initial = research_function(

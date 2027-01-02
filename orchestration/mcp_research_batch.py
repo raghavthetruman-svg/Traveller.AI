@@ -21,6 +21,15 @@ def _notify(callback: Callable[[str], Any] | None, message: str) -> None:
             pass
 
 
+def _emit_destination(callback: Callable[[dict], Any] | None, event: dict) -> None:
+    """Deliver one completed destination without allowing UI code to break research."""
+    if callable(callback):
+        try:
+            callback(event)
+        except Exception:
+            pass
+
+
 def _normalise_name(value: Any) -> str:
     return " ".join(str(value or "").strip().casefold().split())
 
@@ -74,6 +83,7 @@ def research_destinations_individually(
     max_places_per_destination: int,
     call_tool: Callable[[str, dict], dict],
     progress_callback: Callable[[str], Any] | None = None,
+    destination_callback: Callable[[dict], Any] | None = None,
 ) -> dict:
     """Call the existing multi-destination MCP tool once per destination.
 
@@ -199,6 +209,13 @@ def research_destinations_individually(
                     "error_type": failure["error_type"],
                 })
                 _notify(progress_callback, f"Research for {display_name} was incomplete; it will be retried.")
+                _emit_destination(destination_callback, {
+                    "destination": matching_results[0],
+                    "status": "partial",
+                    "timing": timings[-1],
+                    "completed_index": index,
+                    "total_destinations": len(destinations),
+                })
                 continue
 
             accepted_results.extend(matching_results)
@@ -209,6 +226,13 @@ def research_destinations_individually(
                 "status": "completed",
             })
             _notify(progress_callback, f"Finished research for {display_name}.")
+            _emit_destination(destination_callback, {
+                "destination": matching_results[0],
+                "status": "completed",
+                "timing": timings[-1],
+                "completed_index": index,
+                "total_destinations": len(destinations),
+            })
 
         except Exception as error:
             failures.append(_failure_for(destination, display_name, error))
@@ -222,6 +246,14 @@ def research_destinations_individually(
                 progress_callback,
                 f"Research for {display_name} failed; continuing with the remaining destinations.",
             )
+            _emit_destination(destination_callback, {
+                "destination": None,
+                "failure": failures[-1],
+                "status": "failed",
+                "timing": timings[-1],
+                "completed_index": index,
+                "total_destinations": len(destinations),
+            })
 
     # De-duplicate by verified destination identity while preserving order.
     unique_results: dict[tuple[str, str], dict] = {}

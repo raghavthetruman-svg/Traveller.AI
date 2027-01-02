@@ -70,7 +70,22 @@ def render_live_workflow_update(placeholder, event):
     plan = state.get("plan_result") or result.get("plan_result") or {}
 
     with placeholder.container():
-        if node == "research_destinations" and isinstance(research, dict):
+        if node == "research_destination" and isinstance(research, dict):
+            event = research.get("destination_event") or {}
+            destination = event.get("destination") or {}
+            destination_info = destination.get("destination") if isinstance(destination, dict) else {}
+            destination_info = destination_info if isinstance(destination_info, dict) else {}
+            display_name = destination_info.get("display_name") or destination_info.get("name") or "Destination"
+            places = destination.get("research", {}).get("results", []) if isinstance(destination, dict) else []
+            if event.get("status") == "failed":
+                failure = event.get("failure") or {}
+                st.warning(f"Research for {failure.get('display_name') or 'a destination'} could not be completed: {failure.get('error') or 'Provider error'}")
+            else:
+                st.markdown(f"### Research ready: {display_name}")
+                st.write(f"Destination {event.get('completed_index', '?')} of {event.get('total_destinations', '?')} completed · {len(places)} places returned. Other destinations are still being researched.")
+                if places:
+                    st.write(" · ".join(str(place.get("name") or place.get("title") or "Place") for place in places[:8] if isinstance(place, dict)))
+        elif node == "research_destinations" and isinstance(research, dict):
             st.markdown("### Research results are ready")
             st.write(
                 f"{research.get('destinations_researched', 0)} destination(s) researched; "
